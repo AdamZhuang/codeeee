@@ -45,6 +45,55 @@ struct CodeViewerApp: App {
                 }
                 .keyboardShortcut("w", modifiers: .command)
                 .disabled(viewModel.activeTab == nil)
+
+                let tabAvailability = viewModel.tabActionAvailability()
+
+                Button("Close Other Tabs") {
+                    if let activeID = viewModel.activeTabID {
+                        viewModel.closeOtherTabs(keeping: activeID)
+                    }
+                }
+                .disabled(!tabAvailability.canCloseOthers)
+
+                Button("Close Tabs to the Left") {
+                    if let activeID = viewModel.activeTabID {
+                        viewModel.closeTabsToLeft(of: activeID)
+                    }
+                }
+                .disabled(!tabAvailability.canCloseToLeft)
+
+                Button("Close Tabs to the Right") {
+                    if let activeID = viewModel.activeTabID {
+                        viewModel.closeTabsToRight(of: activeID)
+                    }
+                }
+                .disabled(!tabAvailability.canCloseToRight)
+
+                if tabAvailability.hasPinnedTabs {
+                    Button("Close Unpinned Tabs") {
+                        viewModel.closeAllTabs(includingPinned: false)
+                    }
+                    .disabled(!tabAvailability.canCloseUnpinned)
+
+                    Button("Close All Tabs (Including Pinned)") {
+                        viewModel.closeAllTabs(includingPinned: true)
+                    }
+                    .disabled(viewModel.tabs.isEmpty)
+                } else {
+                    Button("Close All Tabs") {
+                        viewModel.closeAllTabs(includingPinned: true)
+                    }
+                    .disabled(viewModel.tabs.isEmpty)
+                }
+
+                Divider()
+
+                Button(viewModel.activeTab?.isPinned == true ? "Unpin Active Tab" : "Pin Active Tab") {
+                    if let activeID = viewModel.activeTabID {
+                        viewModel.togglePinTab(id: activeID)
+                    }
+                }
+                .disabled(viewModel.activeTab == nil)
             }
 
             CommandGroup(after: .textEditing) {

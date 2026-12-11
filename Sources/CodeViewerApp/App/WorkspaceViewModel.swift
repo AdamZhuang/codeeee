@@ -348,31 +348,91 @@ public final class WorkspaceViewModel {
         activateTab(tab, line: tab.cursorLine, column: tab.cursorColumn, scrollTop: tab.scrollTop)
     }
 
+    public func tabActionAvailability(for tabID: String? = nil) -> TabActionAvailability {
+        TabManager.availability(for: tabID ?? activeTabID, in: tabs)
+    }
+
+    public func togglePinTab(id tabID: String) {
+        guard let tab = tabs.first(where: { $0.uri == tabID }) else { return }
+        setTabPinned(!tab.isPinned, id: tabID)
+    }
+
+    public func setTabPinned(_ pinned: Bool, id tabID: String) {
+        let result = TabManager.setPinned(pinned, id: tabID, tabs: tabs, activeTabID: activeTabID)
+        applyTabMutation(result)
+    }
+
     public func closeActiveTab() {
         guard let activeTabID else { return }
         closeTab(id: activeTabID)
     }
 
     public func closeTab(id tabID: String) {
-        guard let index = tabs.firstIndex(where: { $0.uri == tabID }) else { return }
-        let wasActive = (activeTabID == tabID)
-        let closedURI = tabs[index].uri
-        tabs.remove(at: index)
+        let result = TabManager.closeTab(id: tabID, tabs: tabs, activeTabID: activeTabID)
+        applyTabMutation(result)
+    }
 
-        if let jdtlsService {
+    public func closeOtherTabs(keeping tabID: String) {
+        let result = TabManager.closeOtherTabs(keeping: tabID, tabs: tabs, activeTabID: activeTabID)
+        applyTabMutation(result)
+    }
+
+    public func closeTabsToLeft(of tabID: String) {
+        let result = TabManager.closeTabsToLeft(of: tabID, tabs: tabs, activeTabID: activeTabID)
+        applyTabMutation(result)
+    }
+
+    public func closeTabsToRight(of tabID: String) {
+        let result = TabManager.closeTabsToRight(of: tabID, tabs: tabs, activeTabID: activeTabID)
+        applyTabMutation(result)
+    }
+
+    public func closeAllTabs(includingPinned: Bool = false) {
+        let result = TabManager.closeAllTabs(includingPinned: includingPinned, tabs: tabs, activeTabID: activeTabID)
+        applyTabMutation(result)
+    }
+
+    public func revealTabInSidebar(id tabID: String) {
+        guard let tab = tabs.first(where: { $0.uri == tabID }),
+              let fileURL = tab.fileURL?.standardizedFileURL
+        else {
+            return
+        }
+        selectedTreeURL = fileURL
+        rootNode?.revealNode(for: fileURL)
+    }
+
+    public func copyTabPath(id tabID: String, relative: Bool) {
+        guard let tab = tabs.first(where: { $0.uri == tabID }) else { return }
+        let pathValue = TabManager.resolvedPath(for: tab, projectRootURL: project?.rootURL, relative: relative)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(pathValue, forType: .string)
+        showBanner("Copied: \(pathValue)")
+    }
+
+    private func applyTabMutation(_ result: TabMutationResult) {
+        tabs = result.tabs
+
+        if !result.closedURIs.isEmpty, let jdtlsService {
+            let urisToClose = result.closedURIs
             Task {
-                await jdtlsService.didCloseDocument(uri: closedURI)
+                for uri in urisToClose {
+                    await jdtlsService.didCloseDocument(uri: uri)
+                }
             }
         }
 
-        guard wasActive else { return }
-        if tabs.isEmpty {
+        if result.tabs.isEmpty {
             activeTabID = nil
+            selectedTreeURL = nil
             editorController.clearDocument()
-        } else {
-            let nextIndex = min(index, tabs.count - 1)
-            let nextTab = tabs[nextIndex]
+            return
+        }
+
+        if let nextTab = result.activatedTab {
             selectTab(nextTab)
+        } else {
+            activeTabID = result.activeTabID
         }
     }
 

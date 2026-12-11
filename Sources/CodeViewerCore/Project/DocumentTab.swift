@@ -60,6 +60,7 @@ public struct DocumentTab: Identifiable, Equatable, Sendable {
     public let language: String
     public var content: String
     public var sourceOrigin: DocumentSourceOrigin
+    public var isPinned: Bool
     public var cursorLine: Int
     public var cursorColumn: Int
     public var scrollTop: Double
@@ -72,6 +73,7 @@ public struct DocumentTab: Identifiable, Equatable, Sendable {
         language: String,
         content: String,
         sourceOrigin: DocumentSourceOrigin = .workspaceFile,
+        isPinned: Bool = false,
         cursorLine: Int = 1,
         cursorColumn: Int = 1,
         scrollTop: Double = 0
@@ -83,6 +85,7 @@ public struct DocumentTab: Identifiable, Equatable, Sendable {
         self.language = language
         self.content = content
         self.sourceOrigin = sourceOrigin
+        self.isPinned = isPinned
         self.cursorLine = max(1, cursorLine)
         self.cursorColumn = max(1, cursorColumn)
         self.scrollTop = max(0, scrollTop)
