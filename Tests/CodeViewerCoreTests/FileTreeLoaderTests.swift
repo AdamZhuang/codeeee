@@ -16,19 +16,29 @@ final class FileTreeLoaderTests: XCTestCase {
     }
 
     func testHidesDefaultIgnoredDirectoriesAndFiles() throws {
-        for dir in [".git", "target", "build", "node_modules", "src"] {
+        for dir in [".git", "target", "build", "node_modules", ".settings", "src"] {
             try FileManager.default.createDirectory(
                 at: tempRoot.appendingPathComponent(dir, isDirectory: true),
                 withIntermediateDirectories: true
             )
         }
-        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent(".DS_Store").path, contents: Data())
-        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent("pom.xml").path, contents: Data())
-        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent("README.md").path, contents: Data())
+        for file in [".DS_Store", ".classpath", ".project", ".factorypath", "pom.xml", "README.md"] {
+            FileManager.default.createFile(atPath: tempRoot.appendingPathComponent(file).path, contents: Data())
+        }
 
         let entries = try FileTreeLoader().loadChildren(of: tempRoot)
         XCTAssertEqual(entries.map(\.name), ["src", "pom.xml", "README.md"])
         XCTAssertEqual(entries.map(\.isDirectory), [true, false, false])
+
+        // Enabling "Show hidden" reveals build & JDT LS metadata while keeping .DS_Store hidden.
+        let unhiddenFilter = FileTreeFilter(ignoredDirectoryNames: [], ignoredFileNames: [".DS_Store"])
+        let revealedEntries = try FileTreeLoader(filter: unhiddenFilter).loadChildren(of: tempRoot)
+        let revealedNames = Set(revealedEntries.map(\.name))
+        XCTAssertTrue(revealedNames.contains(".settings"))
+        XCTAssertTrue(revealedNames.contains(".classpath"))
+        XCTAssertTrue(revealedNames.contains(".project"))
+        XCTAssertTrue(revealedNames.contains(".factorypath"))
+        XCTAssertFalse(revealedNames.contains(".DS_Store"))
     }
 
     @MainActor

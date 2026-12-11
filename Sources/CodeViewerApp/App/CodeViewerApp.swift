@@ -4,6 +4,11 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Apply persisted theme appearance immediately before first frame paints.
+        let preference = ThemePreferenceStore().load()
+        if case .fixed(let id) = preference {
+            NSApplication.shared.appearance = NSAppearance(named: id.isDark ? .darkAqua : .aqua)
+        }
         // Ensure foreground GUI activation even when launched via `swift run`.
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)

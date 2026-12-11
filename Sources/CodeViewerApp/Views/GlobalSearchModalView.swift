@@ -265,7 +265,7 @@ public struct GlobalSearchModalView: View {
                                     .padding(.vertical, 4)
                                     .background(
                                         RoundedRectangle(cornerRadius: 5)
-                                            .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
+                                            .fill(isSelected ? palette.selectionFill : Color.clear)
                                     )
                                     .contentShape(Rectangle())
                                     .id(idx)
@@ -326,7 +326,7 @@ public struct GlobalSearchModalView: View {
                                 .padding(.vertical, 6)
                                 .background(
                                     RoundedRectangle(cornerRadius: 5)
-                                        .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
+                                        .fill(isSelected ? palette.selectionFill : Color.clear)
                                 )
                                 .contentShape(Rectangle())
                                 .id(index)
@@ -397,7 +397,7 @@ public struct GlobalSearchModalView: View {
                                 .padding(.vertical, 6)
                                 .background(
                                     RoundedRectangle(cornerRadius: 5)
-                                        .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
+                                        .fill(isSelected ? palette.selectionFill : Color.clear)
                                 )
                                 .contentShape(Rectangle())
                                 .id(index)

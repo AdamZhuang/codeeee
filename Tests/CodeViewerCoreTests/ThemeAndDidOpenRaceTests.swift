@@ -16,21 +16,44 @@ final class ThemeAndDidOpenRaceTests: XCTestCase {
             XCTAssertEqual(monaco.colors["editor.background"], palette.editorBackgroundHex)
             XCTAssertEqual(monaco.colors["editor.foreground"], palette.primaryTextHex)
             XCTAssertFalse(monaco.rules.isEmpty)
+            XCTAssertTrue(monaco.rules.contains { $0.token == "function" && $0.foreground == palette.functionHex })
+            XCTAssertTrue(monaco.rules.contains { $0.token == "constant" && $0.foreground == palette.constantHex })
         }
+
+        let darcula = AppThemeRegistry.palette(for: .darcula)
+        XCTAssertEqual(darcula.editorBackgroundHex, "#1E1F22")
+        XCTAssertEqual(darcula.sidebarBackgroundHex, "#2B2D30")
+        XCTAssertEqual(darcula.chromeBackgroundHex, "#2B2D30")
+        XCTAssertEqual(darcula.borderHex, "#393B40")
+        XCTAssertEqual(darcula.keywordHex, "CF8E6D")
+        XCTAssertEqual(darcula.functionHex, "56A8F5")
+        XCTAssertEqual(darcula.constantHex, "C77DBB")
+        XCTAssertEqual(darcula.annotationHex, "B3AE60")
+        XCTAssertEqual(darcula.commentHex, "7A7E85")
     }
 
-    func testThemePreferenceFollowsSystemAndPersistsToUserDefaults() throws {
+    func testThemePreferenceDefaultsToDarculaTogglesAndPersistsToUserDefaults() throws {
         XCTAssertEqual(ThemePreference.followSystem.resolvedThemeID(systemIsDark: true), .darcula)
         XCTAssertEqual(ThemePreference.followSystem.resolvedThemeID(systemIsDark: false), .intellijLight)
+        XCTAssertEqual(ThemePreference.fixed(.darcula).resolvedThemeID(systemIsDark: false), .darcula)
         XCTAssertEqual(ThemePreference.fixed(.oneDarkPro).resolvedThemeID(systemIsDark: false), .oneDarkPro)
         XCTAssertEqual(ThemePreference.fixed(.githubLight).resolvedThemeID(systemIsDark: true), .githubLight)
+
+        XCTAssertEqual(
+            ThemePreference.fixed(.darcula).toggledDarkLight(systemIsDark: false),
+            .fixed(.intellijLight)
+        )
+        XCTAssertEqual(
+            ThemePreference.fixed(.intellijLight).toggledDarkLight(systemIsDark: false, lastDark: .oneDarkPro),
+            .fixed(.oneDarkPro)
+        )
 
         let suiteName = "ThemeTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = ThemePreferenceStore(key: "test.theme")
-        XCTAssertEqual(store.load(from: defaults), .followSystem)
+        XCTAssertEqual(store.load(from: defaults), .fixed(.darcula))
 
         store.save(.fixed(.githubDark), to: defaults)
         XCTAssertEqual(store.load(from: defaults), .fixed(.githubDark))

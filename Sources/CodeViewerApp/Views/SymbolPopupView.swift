@@ -252,7 +252,7 @@ public struct SymbolPopupView: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 5)
-                .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
+                .fill(isSelected ? palette.selectionFill : Color.clear)
         )
         .contentShape(Rectangle())
         .help(item.displayPath)

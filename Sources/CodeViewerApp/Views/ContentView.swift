@@ -1,3 +1,4 @@
+import AppKit
 import CodeViewerCore
 import SwiftUI
 
@@ -74,6 +75,13 @@ public struct ContentView: View {
             StatusBarView(viewModel: viewModel)
         }
         .background(palette.windowBackground)
+        .background(
+            WindowAppearanceBridge(
+                appearance: viewModel.resolvedWindowAppearance,
+                backgroundColor: palette.chromeNSColor
+            )
+            .frame(width: 0, height: 0)
+        )
         .overlay {
             if viewModel.globalSearch.isPresented {
                 GlobalSearchModalView(viewModel: viewModel)
@@ -161,5 +169,43 @@ private struct IndexingNoticeBubble: View {
         .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
         .offset(x: x, y: y)
         .allowsHitTesting(false)
+    }
+}
+
+private struct WindowAppearanceBridge: NSViewRepresentable {
+    let appearance: NSAppearance?
+    let backgroundColor: NSColor
+
+    func makeNSView(context: Context) -> AppearanceTrackingNSView {
+        let view = AppearanceTrackingNSView()
+        view.desiredAppearance = appearance
+        view.desiredBackgroundColor = backgroundColor
+        return view
+    }
+
+    func updateNSView(_ nsView: AppearanceTrackingNSView, context: Context) {
+        nsView.desiredAppearance = appearance
+        nsView.desiredBackgroundColor = backgroundColor
+        nsView.applyToWindow()
+    }
+}
+
+private final class AppearanceTrackingNSView: NSView {
+    var desiredAppearance: NSAppearance?
+    var desiredBackgroundColor: NSColor?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyToWindow()
+    }
+
+    func applyToWindow() {
+        NSApp?.appearance = desiredAppearance
+        guard let window else { return }
+        window.appearance = desiredAppearance
+        if let desiredBackgroundColor {
+            window.backgroundColor = desiredBackgroundColor
+        }
+        window.isOpaque = true
     }
 }

@@ -93,8 +93,8 @@ public struct FileTreeSidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(viewModel.showIgnoredDirectories
-                    ? "Hide .git / target / build / node_modules"
-                    : "Show hidden build directories")
+                    ? "Hide .git / target / build / node_modules / JDT LS metadata"
+                    : "Show hidden build & JDT LS directories (.settings, .classpath, .project)")
 
                 Button {
                     viewModel.reloadProjectTree()
@@ -154,7 +154,7 @@ private struct FileTreeRowView: View {
             .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 4)
-                    .fill(isSelected ? palette.accent.opacity(0.28) : Color.clear)
+                    .fill(isSelected ? palette.selectionFill : Color.clear)
             )
             .contentShape(Rectangle())
             .onTapGesture {

@@ -430,7 +430,50 @@
         clearCmdHover();
       });
 
-      require(["vs/editor/editor.main"], function () {
+      function enhanceJavaMonarch(javaMod) {
+        try {
+          if (!javaMod || !javaMod.language || !javaMod.language.tokenizer || !Array.isArray(javaMod.language.tokenizer.root)) {
+            return;
+          }
+          const lang = javaMod.language;
+          if (Array.isArray(lang.keywords) && !lang.keywords.includes("null")) {
+            lang.keywords.push("null");
+          }
+          if (!lang.__cvEnhanced) {
+            lang.__cvEnhanced = true;
+            const root = lang.tokenizer.root;
+            const identIdx = root.findIndex((rule) =>
+              Array.isArray(rule) && rule[0] instanceof RegExp && rule[0].source === "[a-zA-Z_$][\\w$]*"
+            );
+            const enhancedRules = [
+              [/[A-Z][A-Z0-9]*_[A-Z0-9_]+/, "constant"],
+              [/[a-z_$][\w$]*(?=\s*\()/, {
+                cases: {
+                  "@keywords": { token: "keyword.$0" },
+                  "@default": "function"
+                }
+              }],
+              [/[A-Z][\w$]*/, {
+                cases: {
+                  "@keywords": { token: "keyword.$0" },
+                  "@default": "type"
+                }
+              }]
+            ];
+            if (identIdx >= 0) {
+              root.splice(identIdx, 0, ...enhancedRules);
+            } else {
+              root.unshift(...enhancedRules);
+            }
+          }
+          monaco.languages.setMonarchTokensProvider("java", lang);
+        } catch (err) {
+          console.warn("Java Monarch enhancement skipped:", err);
+        }
+      }
+
+      require(["vs/editor/editor.main", "vs/java-CI4ZMsH9"], function (_, javaMod) {
+        enhanceJavaMonarch(javaMod);
         const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
 
         editor = monaco.editor.create(containerEl, {

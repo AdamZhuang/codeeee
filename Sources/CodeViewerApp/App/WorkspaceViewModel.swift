@@ -38,8 +38,12 @@ public final class WorkspaceViewModel {
     public var indexedFileCount: Int { indexedFiles.count }
 
     public private(set) var themePreference: ThemePreference
+    public private(set) var lastDarkThemeID: AppThemeID = .darcula
+    public private(set) var lastLightThemeID: AppThemeID = .intellijLight
     public var systemIsDark: Bool = true
     private let themeStore = ThemePreferenceStore()
+    private static let lastDarkThemeDefaultsKey = "CodeViewer.LastDarkTheme"
+    private static let lastLightThemeDefaultsKey = "CodeViewer.LastLightTheme"
 
     public var resolvedThemeID: AppThemeID {
         themePreference.resolvedThemeID(systemIsDark: systemIsDark)
@@ -55,6 +59,15 @@ public final class WorkspaceViewModel {
             return nil
         case .fixed(let id):
             return id.isDark ? .dark : .light
+        }
+    }
+
+    public var resolvedWindowAppearance: NSAppearance? {
+        switch themePreference {
+        case .followSystem:
+            return nil
+        case .fixed(let id):
+            return NSAppearance(named: id.isDark ? .darkAqua : .aqua)
         }
     }
 
@@ -92,11 +105,28 @@ public final class WorkspaceViewModel {
     }
 
     public init() {
-        self.themePreference = themeStore.load()
+        let loadedPreference = themeStore.load()
+        self.themePreference = loadedPreference
+        if let rawDark = UserDefaults.standard.string(forKey: Self.lastDarkThemeDefaultsKey),
+           let darkID = AppThemeID(rawValue: rawDark), darkID.isDark {
+            self.lastDarkThemeID = darkID
+        }
+        if let rawLight = UserDefaults.standard.string(forKey: Self.lastLightThemeDefaultsKey),
+           let lightID = AppThemeID(rawValue: rawLight), !lightID.isDark {
+            self.lastLightThemeID = lightID
+        }
+        if case .fixed(let id) = loadedPreference {
+            if id.isDark {
+                self.lastDarkThemeID = id
+            } else {
+                self.lastLightThemeID = id
+            }
+        }
         self.systemIsDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         editorController.onEvent = { [weak self] event in
             self?.handleBridgeEvent(event)
         }
+        applyWindowAppearance()
         editorController.setTheme(activePalette.monacoDefinition)
         installMouseBackForwardMonitor()
         installKeyboardMonitor()
@@ -105,8 +135,27 @@ public final class WorkspaceViewModel {
 
     public func setThemePreference(_ preference: ThemePreference) {
         themePreference = preference
+        if case .fixed(let id) = preference {
+            if id.isDark {
+                lastDarkThemeID = id
+                UserDefaults.standard.set(id.rawValue, forKey: Self.lastDarkThemeDefaultsKey)
+            } else {
+                lastLightThemeID = id
+                UserDefaults.standard.set(id.rawValue, forKey: Self.lastLightThemeDefaultsKey)
+            }
+        }
         themeStore.save(preference)
+        applyWindowAppearance()
         editorController.setTheme(activePalette.monacoDefinition)
+    }
+
+    public func toggleDarkLightTheme() {
+        let next = themePreference.toggledDarkLight(
+            systemIsDark: systemIsDark,
+            lastDark: lastDarkThemeID,
+            lastLight: lastLightThemeID
+        )
+        setThemePreference(next)
     }
 
     public func updateSystemColorScheme(_ colorScheme: ColorScheme) {
@@ -114,7 +163,19 @@ public final class WorkspaceViewModel {
         guard systemIsDark != isDark else { return }
         systemIsDark = isDark
         if case .followSystem = themePreference {
+            applyWindowAppearance()
             editorController.setTheme(activePalette.monacoDefinition)
+        }
+    }
+
+    public func applyWindowAppearance() {
+        guard let app = NSApp else { return }
+        let targetAppearance = resolvedWindowAppearance
+        let targetBackground = activePalette.chromeNSColor
+        app.appearance = targetAppearance
+        for window in app.windows {
+            window.appearance = targetAppearance
+            window.backgroundColor = targetBackground
         }
     }
 

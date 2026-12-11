@@ -62,7 +62,7 @@ public enum ThemePreference: Equatable, Hashable, Sendable {
 
     public init(storageValue: String?) {
         guard let storageValue else {
-            self = .followSystem
+            self = .fixed(.darcula)
             return
         }
         if storageValue == "follow-system" {
@@ -73,7 +73,7 @@ public enum ThemePreference: Equatable, Hashable, Sendable {
             self = .fixed(themeID)
             return
         }
-        self = .followSystem
+        self = .fixed(.darcula)
     }
 
     public func resolvedThemeID(systemIsDark: Bool) -> AppThemeID {
@@ -82,6 +82,19 @@ public enum ThemePreference: Equatable, Hashable, Sendable {
             return systemIsDark ? .darcula : .intellijLight
         case .fixed(let themeID):
             return themeID
+        }
+    }
+
+    public func toggledDarkLight(
+        systemIsDark: Bool,
+        lastDark: AppThemeID = .darcula,
+        lastLight: AppThemeID = .intellijLight
+    ) -> ThemePreference {
+        let current = resolvedThemeID(systemIsDark: systemIsDark)
+        if current.isDark {
+            return .fixed(lastLight.isDark ? .intellijLight : lastLight)
+        } else {
+            return .fixed(lastDark.isDark ? lastDark : .darcula)
         }
     }
 }
@@ -163,6 +176,8 @@ public struct ThemePalette: Equatable, Sendable {
     // Monaco token foreground hex without '#'
     public let keywordHex: String
     public let stringHex: String
+    public let functionHex: String
+    public let constantHex: String
     public let numberHex: String
     public let commentHex: String
     public let docCommentHex: String
@@ -182,7 +197,9 @@ public struct ThemePalette: Equatable, Sendable {
             rules: [
                 MonacoTokenRule(token: "", foreground: fgNoHash),
                 MonacoTokenRule(token: "identifier", foreground: fgNoHash),
-                MonacoTokenRule(token: "keyword", foreground: keywordHex, fontStyle: "bold"),
+                MonacoTokenRule(token: "keyword", foreground: keywordHex),
+                MonacoTokenRule(token: "function", foreground: functionHex),
+                MonacoTokenRule(token: "constant", foreground: constantHex, fontStyle: "italic"),
                 MonacoTokenRule(token: "string", foreground: stringHex),
                 MonacoTokenRule(token: "string.escape", foreground: keywordHex),
                 MonacoTokenRule(token: "number", foreground: numberHex),
@@ -229,33 +246,35 @@ public enum AppThemeRegistry {
             return ThemePalette(
                 id: .darcula,
                 isDark: true,
-                windowBackgroundHex: "#2B2B2B",
-                sidebarBackgroundHex: "#3C3F41",
-                chromeBackgroundHex: "#3C3F41",
-                editorBackgroundHex: "#2B2B2B",
-                elevatedBackgroundHex: "#3C3F41",
-                borderHex: "#515151",
-                primaryTextHex: "#A9B7C6",
-                secondaryTextHex: "#8C939A",
-                accentHex: "#4B6EAF",
-                selectionFillHex: "#2F65CA",
-                lineHighlightHex: "#323232",
+                windowBackgroundHex: "#2B2D30",
+                sidebarBackgroundHex: "#2B2D30",
+                chromeBackgroundHex: "#2B2D30",
+                editorBackgroundHex: "#1E1F22",
+                elevatedBackgroundHex: "#313438",
+                borderHex: "#393B40",
+                primaryTextHex: "#BCBEC4",
+                secondaryTextHex: "#868A91",
+                accentHex: "#3574F0",
+                selectionFillHex: "#2E436E",
+                lineHighlightHex: "#26282E",
                 editorSelectionHex: "#214283",
-                lineNumberHex: "#606366",
-                lineNumberActiveHex: "#A4A3A3",
-                gutterBackgroundHex: "#313335",
-                scrollbarThumbHex: "#595B5D80",
-                scrollbarHoverHex: "#6C6E70B0",
-                keywordHex: "CC7832",
-                stringHex: "6A8759",
-                numberHex: "6897BB",
-                commentHex: "808080",
-                docCommentHex: "629755",
-                typeHex: "FFC66D",
-                annotationHex: "BBB529",
-                delimiterHex: "A9B7C6",
-                tagHex: "E8BF6A",
-                attributeHex: "BABABA"
+                lineNumberHex: "#4E525A",
+                lineNumberActiveHex: "#A1A3AB",
+                gutterBackgroundHex: "#1E1F22",
+                scrollbarThumbHex: "#4E515788",
+                scrollbarHoverHex: "#6A6E76C0",
+                keywordHex: "CF8E6D",
+                stringHex: "6AAB73",
+                functionHex: "56A8F5",
+                constantHex: "C77DBB",
+                numberHex: "2AACB8",
+                commentHex: "7A7E85",
+                docCommentHex: "5F826B",
+                typeHex: "DEC07B",
+                annotationHex: "B3AE60",
+                delimiterHex: "BCBEC4",
+                tagHex: "D5B778",
+                attributeHex: "BCBEC4"
             )
 
         case .oneDarkPro:
@@ -266,24 +285,26 @@ public enum AppThemeRegistry {
                 sidebarBackgroundHex: "#21252B",
                 chromeBackgroundHex: "#21252B",
                 editorBackgroundHex: "#282C34",
-                elevatedBackgroundHex: "#282C34",
-                borderHex: "#181A1F",
+                elevatedBackgroundHex: "#2C313A",
+                borderHex: "#323844",
                 primaryTextHex: "#ABB2BF",
-                secondaryTextHex: "#7F848E",
+                secondaryTextHex: "#848B98",
                 accentHex: "#528BFF",
-                selectionFillHex: "#3E4451",
+                selectionFillHex: "#383E4A",
                 lineHighlightHex: "#2C313C",
                 editorSelectionHex: "#3E4451",
-                lineNumberHex: "#495162",
+                lineNumberHex: "#596274",
                 lineNumberActiveHex: "#ABB2BF",
                 gutterBackgroundHex: "#282C34",
                 scrollbarThumbHex: "#4E566680",
                 scrollbarHoverHex: "#5A6375B0",
                 keywordHex: "C678DD",
                 stringHex: "98C379",
+                functionHex: "61AFEF",
+                constantHex: "D19A66",
                 numberHex: "D19A66",
-                commentHex: "5C6370",
-                docCommentHex: "7F848E",
+                commentHex: "7F848E",
+                docCommentHex: "8992A1",
                 typeHex: "E5C07B",
                 annotationHex: "E5C07B",
                 delimiterHex: "ABB2BF",
@@ -295,25 +316,27 @@ public enum AppThemeRegistry {
             return ThemePalette(
                 id: .githubDark,
                 isDark: true,
-                windowBackgroundHex: "#010409",
+                windowBackgroundHex: "#0D1117",
                 sidebarBackgroundHex: "#010409",
                 chromeBackgroundHex: "#161B22",
                 editorBackgroundHex: "#0D1117",
                 elevatedBackgroundHex: "#161B22",
                 borderHex: "#30363D",
                 primaryTextHex: "#E6EDF3",
-                secondaryTextHex: "#8B949E",
+                secondaryTextHex: "#8D96A0",
                 accentHex: "#58A6FF",
-                selectionFillHex: "#1F6FEB",
+                selectionFillHex: "#1F3A5F",
                 lineHighlightHex: "#161B22",
                 editorSelectionHex: "#264F78",
                 lineNumberHex: "#6E7681",
                 lineNumberActiveHex: "#E6EDF3",
                 gutterBackgroundHex: "#0D1117",
-                scrollbarThumbHex: "#484F5880",
-                scrollbarHoverHex: "#6E7681B0",
+                scrollbarThumbHex: "#484F5888",
+                scrollbarHoverHex: "#6E7681B8",
                 keywordHex: "FF7B72",
                 stringHex: "A5D6FF",
+                functionHex: "D2A8FF",
+                constantHex: "79C0FF",
                 numberHex: "79C0FF",
                 commentHex: "8B949E",
                 docCommentHex: "8B949E",
@@ -328,29 +351,31 @@ public enum AppThemeRegistry {
             return ThemePalette(
                 id: .intellijLight,
                 isDark: false,
-                windowBackgroundHex: "#F2F2F2",
-                sidebarBackgroundHex: "#F2F2F2",
-                chromeBackgroundHex: "#F2F2F2",
+                windowBackgroundHex: "#F7F8FA",
+                sidebarBackgroundHex: "#F7F8FA",
+                chromeBackgroundHex: "#F7F8FA",
                 editorBackgroundHex: "#FFFFFF",
-                elevatedBackgroundHex: "#F7F7F7",
-                borderHex: "#D1D1D1",
+                elevatedBackgroundHex: "#FFFFFF",
+                borderHex: "#D3D5DB",
                 primaryTextHex: "#080808",
                 secondaryTextHex: "#6C707E",
                 accentHex: "#3574F0",
-                selectionFillHex: "#3574F0",
-                lineHighlightHex: "#FCFAED",
+                selectionFillHex: "#D4E2FF",
+                lineHighlightHex: "#F5F8FE",
                 editorSelectionHex: "#A6D2FF",
-                lineNumberHex: "#999999",
+                lineNumberHex: "#AEB3C2",
                 lineNumberActiveHex: "#080808",
-                gutterBackgroundHex: "#F7F7F7",
-                scrollbarThumbHex: "#A6A6A680",
-                scrollbarHoverHex: "#808080B0",
+                gutterBackgroundHex: "#FFFFFF",
+                scrollbarThumbHex: "#A6A6A670",
+                scrollbarHoverHex: "#7A7D85A8",
                 keywordHex: "0033B3",
                 stringHex: "067D17",
+                functionHex: "00627A",
+                constantHex: "871094",
                 numberHex: "1750EB",
                 commentHex: "8C8C8C",
-                docCommentHex: "8C8C8C",
-                typeHex: "00627A",
+                docCommentHex: "5A8054",
+                typeHex: "174AD4",
                 annotationHex: "9E880D",
                 delimiterHex: "080808",
                 tagHex: "0033B3",
@@ -370,7 +395,7 @@ public enum AppThemeRegistry {
                 primaryTextHex: "#1F2328",
                 secondaryTextHex: "#656D76",
                 accentHex: "#0969DA",
-                selectionFillHex: "#0969DA",
+                selectionFillHex: "#DDF4FF",
                 lineHighlightHex: "#F6F8FA",
                 editorSelectionHex: "#B6E3FF",
                 lineNumberHex: "#8C959F",
@@ -380,6 +405,8 @@ public enum AppThemeRegistry {
                 scrollbarHoverHex: "#6E778199",
                 keywordHex: "CF222E",
                 stringHex: "0A3069",
+                functionHex: "8250DF",
+                constantHex: "0550AE",
                 numberHex: "0550AE",
                 commentHex: "6E7781",
                 docCommentHex: "6E7781",

@@ -5,11 +5,15 @@ public struct FileTreeFilter: Equatable, Sendable {
         ".git",
         "target",
         "build",
-        "node_modules"
+        "node_modules",
+        ".settings"
     ]
 
     public static let defaultIgnoredFileNames: Set<String> = [
-        ".DS_Store"
+        ".DS_Store",
+        ".classpath",
+        ".project",
+        ".factorypath"
     ]
 
     public var ignoredDirectoryNames: Set<String>
