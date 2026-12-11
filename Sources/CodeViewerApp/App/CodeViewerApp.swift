@@ -1,0 +1,125 @@
+import AppKit
+import CodeViewerCore
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ensure foreground GUI activation even when launched via `swift run`.
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+@main
+struct CodeViewerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var viewModel = WorkspaceViewModel()
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView(viewModel: viewModel)
+                .frame(minWidth: 920, minHeight: 620)
+                .onAppear {
+                    openInitialCLIProjectIfProvided()
+                }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Open Project…") {
+                    viewModel.openProjectPanel()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("Close Tab") {
+                    viewModel.closeActiveTab()
+                }
+                .keyboardShortcut("w", modifiers: .command)
+                .disabled(viewModel.activeTab == nil)
+            }
+
+            CommandGroup(after: .textEditing) {
+                Divider()
+
+                Button("Find in Current File…") {
+                    viewModel.triggerFindInFile()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(viewModel.activeTab == nil)
+
+                Button("Find Next") {
+                    viewModel.findNext()
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(viewModel.activeTab == nil)
+
+                Button("Find Previous") {
+                    viewModel.findPrevious()
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(viewModel.activeTab == nil)
+
+                Button("Global Search…") {
+                    viewModel.handleReservedShortcut(.globalSearch)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("Navigate") {
+                Button("Back") {
+                    viewModel.goBack()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!viewModel.navigationHistory.canGoBack)
+
+                Button("Forward") {
+                    viewModel.goForward()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!viewModel.navigationHistory.canGoForward)
+
+                Divider()
+
+                Button("Go to Line/Column…") {
+                    viewModel.isGoToLineSheetPresented = true
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(viewModel.activeTab == nil)
+
+                Divider()
+
+                Button("Go to Declaration") {
+                    viewModel.handleReservedShortcut(.goToDeclaration)
+                }
+                .keyboardShortcut("b", modifiers: .command)
+
+                Button("Go to Implementation(s)") {
+                    viewModel.handleReservedShortcut(.goToImplementation)
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+
+                Button("Find Usages / Callers") {
+                    viewModel.handleReservedShortcut(.findUsages)
+                }
+                .keyboardShortcut(KeyEquivalent("\u{F70A}"), modifiers: .option) // Option + F7
+            }
+        }
+    }
+
+    private func openInitialCLIProjectIfProvided() {
+        let args = CommandLine.arguments.dropFirst()
+        guard viewModel.project == nil,
+              let path = args.first(where: { !$0.hasPrefix("-") })
+        else {
+            return
+        }
+        let url = URL(fileURLWithPath: path)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            viewModel.openProject(at: url)
+        }
+    }
+}

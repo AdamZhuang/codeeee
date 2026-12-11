@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <base href="codeviewer://monaco/" />
+  <title>CodeViewer Monaco</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    #editor-container {
+      width: 100vw;
+      height: 100vh;
+    }
+
+    .cv-highlighted-line {
+      background-color: rgba(255, 213, 79, 0.22);
+      border-left: 3px solid #f59e0b;
+    }
+
+    .monaco-editor.vs-dark .cv-highlighted-line {
+      background-color: rgba(255, 213, 79, 0.16);
+      border-left: 3px solid #fbbf24;
+    }
+  </style>
+</head>
+<body>
+  <div id="editor-container"></div>
+
+  <script src="vs/loader.js"></script>
+  <script>
+    (function () {
+      const postToSwift = (type, payload) => {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.codeViewer) {
+            window.webkit.messageHandlers.codeViewer.postMessage({ type, payload });
+          }
+        } catch (err) {
+          console.error("Failed to post message to Swift:", err);
+        }
+      };
+
+      window.addEventListener("error", function (event) {
+        postToSwift("error", { message: event.message || "Unknown JS error" });
+      });
+
+      require.config({
+        paths: {
+          vs: "codeviewer://monaco/vs"
+        }
+      });
+
+      let editor = null;
+      let currentUri = "";
+      let highlightCollection = null;
+      let highlightTimer = null;
+      let suppressPositionEvents = false;
+      let scrollRafId = null;
+
+      function getAnchorCoordinates(position) {
+        if (!editor || !position) {
+          return { pixelX: 0, pixelY: 0, lineHeight: 18 };
+        }
+        const visiblePos = editor.getScrolledVisiblePosition(position);
+        const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight) || 18;
+        if (!visiblePos) {
+          return { pixelX: 0, pixelY: 0, lineHeight };
+        }
+        return {
+          pixelX: visiblePos.left,
+          pixelY: visiblePos.top,
+          lineHeight: visiblePos.height || lineHeight
+        };
+      }
+
+      function getWordAt(position) {
+        if (!editor || !position) return null;
+        const model = editor.getModel();
+        if (!model) return null;
+        const wordInfo = model.getWordAtPosition(position);
+        return wordInfo ? wordInfo.word : null;
+      }
+
+      function clearHighlight() {
+        if (highlightTimer) {
+          clearTimeout(highlightTimer);
+          highlightTimer = null;
+        }
+        if (highlightCollection) {
+          highlightCollection.clear();
+        }
+      }
+
+      function applyLineHighlight(line, column, endLine, endColumn) {
+        if (!editor || !highlightCollection) return;
+        clearHighlight();
+        const range = new monaco.Range(
+          line,
+          1,
+          endLine || line,
+          endColumn || 1
+        );
+        highlightCollection.set([
+          {
+            range,
+            options: {
+              isWholeLine: true,
+              className: "cv-highlighted-line"
+            }
+          }
+        ]);
+        highlightTimer = setTimeout(() => {
+          if (highlightCollection) {
+            highlightCollection.clear();
+          }
+        }, 1600);
+      }
+
+      function openDocument(payload) {
+        if (!editor) return;
+        suppressPositionEvents = true;
+        try {
+          clearHighlight();
+          const uriString = payload.uri || "inmemory://model/untitled";
+          currentUri = uriString;
+
+          let parsedUri;
+          try {
+            parsedUri = monaco.Uri.parse(uriString);
+          } catch (_) {
+            parsedUri = monaco.Uri.parse("inmemory://model/" + encodeURIComponent(uriString));
+          }
+
+          let model = monaco.editor.getModel(parsedUri);
+          const language = payload.language || "plaintext";
+          const content = typeof payload.content === "string" ? payload.content : "";
+
+          if (!model) {
+            model = monaco.editor.createModel(content, language, parsedUri);
+          } else {
+            if (model.getValue() !== content) {
+              model.setValue(content);
+            }
+            monaco.editor.setModelLanguage(model, language);
+          }
+
+          if (editor.getModel() !== model) {
+            editor.setModel(model);
+          }
+
+          editor.updateOptions({
+            readOnly: payload.readOnly !== false,
+            domReadOnly: payload.readOnly !== false
+          });
+
+          const line = Math.max(1, payload.line || 1);
+          const column = Math.max(1, payload.column || 1);
+          editor.setPosition({ lineNumber: line, column });
+
+          if (typeof payload.scrollTop === "number" && payload.scrollTop > 0) {
+            editor.setScrollTop(payload.scrollTop);
+          } else if (line > 1) {
+            editor.revealPositionInCenter({ lineNumber: line, column });
+          } else {
+            editor.setScrollTop(0);
+            editor.setScrollLeft(0);
+          }
+
+          if (line > 1) {
+            applyLineHighlight(line, column, null, null);
+          }
+        } finally {
+          suppressPositionEvents = false;
+        }
+      }
+
+      function revealLocation(payload) {
+        if (!editor) return;
+        const line = Math.max(1, payload.line || 1);
+        const column = Math.max(1, payload.column || 1);
+        const pos = { lineNumber: line, column };
+
+        editor.setPosition(pos);
+        editor.revealPositionInCenterIfOutsideViewport(pos);
+
+        if (payload.endLine && payload.endColumn) {
+          editor.setSelection(new monaco.Range(line, column, payload.endLine, payload.endColumn));
+        }
+
+        if (payload.highlight !== false) {
+          applyLineHighlight(line, column, payload.endLine, payload.endColumn);
+        }
+        editor.focus();
+      }
+
+      function clearDocument() {
+        if (!editor) return;
+        clearHighlight();
+        currentUri = "";
+        editor.setModel(null);
+      }
+
+      window.codeViewerBridge = {
+        dispatch: function (message) {
+          if (!message || !message.command) return;
+          const payload = message.payload || {};
+          switch (message.command) {
+            case "openDocument":
+              openDocument(payload);
+              break;
+            case "revealLocation":
+              revealLocation(payload);
+              break;
+            case "triggerFind":
+              if (editor) {
+                editor.focus();
+                const action = editor.getAction("actions.find");
+                if (action) action.run();
+              }
+              break;
+            case "findNext":
+              if (editor) {
+                const action = editor.getAction("editor.action.nextMatchFindAction");
+                if (action) action.run();
+              }
+              break;
+            case "findPrevious":
+              if (editor) {
+                const action = editor.getAction("editor.action.previousMatchFindAction");
+                if (action) action.run();
+              }
+              break;
+            case "setTheme":
+              if (typeof monaco !== "undefined") {
+                monaco.editor.setTheme(payload.theme || "vs");
+              }
+              break;
+            case "clearDocument":
+              clearDocument();
+              break;
+            case "focus":
+              if (editor) editor.focus();
+              break;
+          }
+        }
+      };
+
+      require(["vs/editor/editor.main"], function () {
+        const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+        editor = monaco.editor.create(document.getElementById("editor-container"), {
+          value: "",
+          language: "java",
+          theme: prefersDark ? "vs-dark" : "vs",
+          readOnly: true,
+          domReadOnly: true,
+          automaticLayout: true,
+          lineNumbers: "on",
+          glyphMargin: true,
+          folding: true,
+          renderLineHighlight: "all",
+          scrollBeyondLastLine: false,
+          minimap: { enabled: true },
+          fontSize: 13,
+          lineHeight: 20,
+          tabSize: 4,
+          fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Monaco, Consolas, monospace",
+          find: {
+            addExtraSpaceOnTop: false,
+            autoFindInSelection: "never",
+            seedSearchStringFromSelection: "always"
+          }
+        });
+
+        highlightCollection = editor.createDecorationsCollection([]);
+
+        editor.onDidChangeCursorPosition(function (e) {
+          if (suppressPositionEvents || !currentUri) return;
+          const coords = getAnchorCoordinates(e.position);
+          postToSwift("cursorChanged", {
+            uri: currentUri,
+            line: e.position.lineNumber,
+            column: e.position.column,
+            pixelX: coords.pixelX,
+            pixelY: coords.pixelY,
+            lineHeight: coords.lineHeight
+          });
+        });
+
+        let mouseDownPoint = null;
+        editor.onMouseDown(function (e) {
+          mouseDownPoint = {
+            x: e.event.posx,
+            y: e.event.posy
+          };
+        });
+
+        editor.onMouseUp(function (e) {
+          if (!currentUri || !e.target || !e.target.position) return;
+          if (mouseDownPoint) {
+            const dx = Math.abs(e.event.posx - mouseDownPoint.x);
+            const dy = Math.abs(e.event.posy - mouseDownPoint.y);
+            if (dx > 5 || dy > 5) {
+              return; // Ignore text drag-selections
+            }
+          }
+          const pos = e.target.position;
+          const coords = getAnchorCoordinates(pos);
+          postToSwift("clicked", {
+            uri: currentUri,
+            line: pos.lineNumber,
+            column: pos.column,
+            pixelX: coords.pixelX,
+            pixelY: coords.pixelY,
+            lineHeight: coords.lineHeight,
+            metaKey: !!e.event.metaKey,
+            altKey: !!e.event.altKey,
+            shiftKey: !!e.event.shiftKey,
+            ctrlKey: !!e.event.ctrlKey,
+            wordAtPosition: getWordAt(pos)
+          });
+        });
+
+        editor.onDidScrollChange(function () {
+          if (suppressPositionEvents || !currentUri) return;
+          if (scrollRafId !== null) return;
+          scrollRafId = requestAnimationFrame(function () {
+            scrollRafId = null;
+            if (!editor || !currentUri) return;
+            postToSwift("scrollChanged", {
+              uri: currentUri,
+              scrollTop: editor.getScrollTop(),
+              scrollLeft: editor.getScrollLeft()
+            });
+          });
+        });
+
+        postToSwift("ready", {});
+      });
+    })();
+  </script>
+</body>
+</html>
