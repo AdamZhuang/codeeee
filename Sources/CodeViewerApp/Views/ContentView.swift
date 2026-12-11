@@ -57,6 +57,11 @@ public struct ContentView: View {
             Divider()
             StatusBarView(viewModel: viewModel)
         }
+        .overlay {
+            if viewModel.globalSearch.isPresented {
+                GlobalSearchModalView(viewModel: viewModel)
+            }
+        }
         .navigationTitle(windowTitle)
         .sheet(isPresented: $viewModel.isGoToLineSheetPresented) {
             GoToLineSheet(

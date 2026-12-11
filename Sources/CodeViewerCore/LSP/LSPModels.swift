@@ -218,7 +218,10 @@ public struct JDTLSInitializeParams: Encodable, Sendable {
         self.capabilities = .object([
             "workspace": .object([
                 "workspaceFolders": .bool(true),
-                "configuration": .bool(true)
+                "configuration": .bool(true),
+                "symbol": .object([
+                    "dynamicRegistration": .bool(false)
+                ])
             ]),
             "window": .object([
                 "workDoneProgress": .bool(true)
@@ -473,5 +476,67 @@ public struct LSPDocumentSymbolResult: Equatable, Sendable, Decodable {
             in: container,
             debugDescription: "Expected [DocumentSymbol], [SymbolInformation], or null"
         )
+    }
+}
+
+public struct LSPWorkspaceSymbolParams: Codable, Equatable, Sendable {
+    public let query: String
+
+    public init(query: String) {
+        self.query = query
+    }
+}
+
+public struct LSPWorkspaceSymbolLocation: Decodable, Equatable, Sendable {
+    public let uri: String
+    public let range: LSPRange?
+}
+
+public struct LSPWorkspaceSymbolEntry: Decodable, Equatable, Sendable {
+    public let name: String
+    public let kind: Int
+    public let containerName: String?
+    public let location: LSPWorkspaceSymbolLocation
+}
+
+public struct WorkspaceSymbolItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let kind: Int
+    public let containerName: String?
+    public let location: LSPLocation
+    public let isDependency: Bool
+    public let displayPath: String
+
+    public init(
+        name: String,
+        kind: Int,
+        containerName: String?,
+        location: LSPLocation,
+        isDependency: Bool,
+        displayPath: String
+    ) {
+        self.id = "\(location.uri)#\(name)#\(location.range.start.line):\(location.range.start.character)"
+        self.name = name
+        self.kind = kind
+        self.containerName = containerName
+        self.location = location
+        self.isDependency = isDependency
+        self.displayPath = displayPath
+    }
+
+    public var kindLabel: String {
+        switch kind {
+        case 5: return "Class"
+        case 6: return "Method"
+        case 7: return "Property"
+        case 8: return "Field"
+        case 9: return "Constructor"
+        case 10: return "Enum"
+        case 11: return "Interface"
+        case 22: return "EnumMember"
+        case 23: return "Struct"
+        default: return "Symbol"
+        }
     }
 }

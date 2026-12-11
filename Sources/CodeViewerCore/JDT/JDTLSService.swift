@@ -64,6 +64,7 @@ public protocol JDTLSClientProtocol: Sendable {
     func implementations(uri: String, line: Int, column: Int) async throws -> [LSPLocation]
     func superTargets(uri: String, line: Int, column: Int) async throws -> [SupertypeTarget]
     func references(uri: String, line: Int, column: Int, includeDeclaration: Bool) async throws -> [LSPLocation]
+    func workspaceSymbols(query: String) async throws -> [WorkspaceSymbolItem]
     func classFileContents(uri: String) async throws -> String?
     func cancelActiveNavigationRequest() async
 }
@@ -75,6 +76,7 @@ public actor JDTLSService: JDTLSClientProtocol {
     private let onLogLine: (@Sendable (String) -> Void)?
 
     private var client: LSPClient?
+    private var transport: StdioProcessLSPTransport?
     private var openedURIs: Set<String> = []
     private var activeNavigationTask: Task<Void, Never>?
     private var navigationGeneration: Int = 0
@@ -126,6 +128,7 @@ public actor JDTLSService: JDTLSClientProtocol {
             return
         }
 
+        self.transport = transport
         let lspClient = LSPClient(transport: transport) { [weak self] notification in
             Task {
                 await self?.handleNotification(notification)
@@ -168,7 +171,12 @@ public actor JDTLSService: JDTLSClientProtocol {
             await client.stop()
             self.client = nil
         }
+        self.transport = nil
         onStatusChange(.stopped)
+    }
+
+    public func serverProcessIdentifier() -> Int32? {
+        transport?.processIdentifier
     }
 
     public func didOpenDocument(uri: String, languageID: String, text: String) async {
@@ -398,6 +406,49 @@ public actor JDTLSService: JDTLSClientProtocol {
             }
 
             return matchedTargets.isEmpty ? objectFallbackTargets : matchedTargets
+        }
+    }
+
+    /// Runs `workspace/symbol` to search classes and methods across workspace sources and dependency JARs.
+    public func workspaceSymbols(query: String) async throws -> [WorkspaceSymbolItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        return try await runCancellableNavigation { client in
+            let entries: [LSPWorkspaceSymbolEntry]? = try await client.sendRequest(
+                method: "workspace/symbol",
+                params: LSPWorkspaceSymbolParams(query: trimmed),
+                responseType: [LSPWorkspaceSymbolEntry]?.self
+            )
+
+            return (entries ?? []).map { entry in
+                let fallbackRange = LSPRange(
+                    start: LSPPosition(line: 0, character: 0),
+                    end: LSPPosition(line: 0, character: 0)
+                )
+                let loc = LSPLocation(
+                    uri: entry.location.uri,
+                    range: entry.location.range ?? fallbackRange
+                )
+                let isDep = JDTURIParser.isJDTURI(entry.location.uri)
+                let displayPath: String
+                if let parsed = JDTURIParser.parse(entry.location.uri) {
+                    displayPath = parsed.virtualDisplayPath
+                } else if let url = URL(string: entry.location.uri), url.isFileURL {
+                    displayPath = url.lastPathComponent
+                } else {
+                    displayPath = entry.location.uri
+                }
+
+                return WorkspaceSymbolItem(
+                    name: entry.name,
+                    kind: entry.kind,
+                    containerName: entry.containerName,
+                    location: loc,
+                    isDependency: isDep,
+                    displayPath: displayPath
+                )
+            }
         }
     }
 

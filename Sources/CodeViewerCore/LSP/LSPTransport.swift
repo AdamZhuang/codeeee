@@ -36,6 +36,10 @@ public final class StdioProcessLSPTransport: LSPTransport, @unchecked Sendable {
     private let onExit: (@Sendable (Int32) -> Void)?
     private var isClosed = false
 
+    public var processIdentifier: Int32 {
+        process.processIdentifier
+    }
+
     public init(
         executableURL: URL,
         arguments: [String],

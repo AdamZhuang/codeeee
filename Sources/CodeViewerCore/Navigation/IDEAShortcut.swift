@@ -11,6 +11,8 @@ public enum IDEAShortcut: String, CaseIterable, Sendable {
     case findNext
     case findPrevious
     case globalSearch
+    case searchFiles
+    case searchSymbols
     case goToLine
     case goToDeclaration
     case goToImplementation
@@ -26,7 +28,9 @@ public enum IDEAShortcut: String, CaseIterable, Sendable {
         case .findInFile: return "Find in Current File"
         case .findNext: return "Find Next"
         case .findPrevious: return "Find Previous"
-        case .globalSearch: return "Global Search"
+        case .globalSearch: return "Find in Files..."
+        case .searchFiles: return "Search Files..."
+        case .searchSymbols: return "Search Symbols..."
         case .goToLine: return "Go to Line/Column..."
         case .goToDeclaration: return "Go to Declaration"
         case .goToImplementation: return "Go to Implementation(s)"
@@ -45,6 +49,8 @@ public enum IDEAShortcut: String, CaseIterable, Sendable {
         case .findNext: return "⌘G"
         case .findPrevious: return "⇧⌘G"
         case .globalSearch: return "⌘⇧F"
+        case .searchFiles: return "⌘⇧O"
+        case .searchSymbols: return "⌥⌘O"
         case .goToLine: return "⌘L"
         case .goToDeclaration: return "⌘B"
         case .goToImplementation: return "⌥⌘B"
@@ -54,13 +60,6 @@ public enum IDEAShortcut: String, CaseIterable, Sendable {
     }
 
     public var isImplemented: Bool {
-        switch self {
-        case .openProject, .closeTab, .navigateBack, .navigateForward,
-             .findInFile, .findNext, .findPrevious, .goToLine,
-             .goToDeclaration, .goToImplementation, .goToSuperMethod, .findUsages:
-            return true
-        case .globalSearch:
-            return false
-        }
+        true
     }
 }

@@ -29,6 +29,18 @@ if [[ -d "$RESOURCE_BUNDLE_PATH" ]]; then
   cp -R "$RESOURCE_BUNDLE_PATH" "$RESOURCES_DIR/CodeViewer_CodeViewerApp.bundle"
 fi
 
+# Bundle ripgrep if cached locally so CodeViewer.app works standalone
+for RG_CANDIDATE in \
+  "$ROOT_DIR/.local-runtime/bin/rg" \
+  "$HOME/Library/Caches/CodeViewer/bin/rg"; do
+  if [[ -x "$RG_CANDIDATE" ]]; then
+    mkdir -p "$RESOURCES_DIR/bin"
+    cp "$RG_CANDIDATE" "$RESOURCES_DIR/bin/rg"
+    chmod +x "$RESOURCES_DIR/bin/rg"
+    break
+  fi
+done
+
 cat > "$CONTENTS_DIR/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

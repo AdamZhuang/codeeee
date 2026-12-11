@@ -21,6 +21,9 @@ public final class WorkspaceViewModel {
     public private(set) var jdtlsStatus: JDTLSServiceStatus = .stopped
     public private(set) var isNavigatingDefinition: Bool = false
     public var symbolPopupState: SymbolPopupState?
+    public var globalSearch = GlobalSearchState()
+    public private(set) var indexedFiles: [IndexedFileEntry] = []
+    public var indexedFileCount: Int { indexedFiles.count }
 
     public var isGoToLineSheetPresented: Bool = false
     public var showIgnoredDirectories: Bool = false {
@@ -35,11 +38,19 @@ public final class WorkspaceViewModel {
     private var bannerClearTask: Task<Void, Never>?
     private let mouseMonitorToken = EventMonitorToken()
     private let keyMonitorToken = EventMonitorToken()
+    private let flagsMonitorToken = EventMonitorToken()
 
     private var jdtlsService: JDTLSService?
     private var jdtlsLifecycleTask: Task<Void, Never>?
     private var activeNavigationTask: Task<Void, Never>?
+    private var fileIndexTask: Task<Void, Never>?
+    private var globalSearchTask: Task<Void, Never>?
     private var attachedSourcesStore: AttachedSourcesStore?
+    private let textSearchService = GlobalTextSearchService()
+
+    private var lastShiftReleaseTime: TimeInterval?
+    private var sawNonShiftKeySinceShiftDown = false
+    private var wasShiftPressed = false
 
     public var activeTab: DocumentTab? {
         guard let activeTabID else { return nil }
@@ -52,6 +63,7 @@ public final class WorkspaceViewModel {
         }
         installMouseBackForwardMonitor()
         installKeyboardMonitor()
+        installDoubleShiftMonitor()
     }
 
     public func openProjectPanel() {
@@ -79,10 +91,13 @@ public final class WorkspaceViewModel {
             self.lastCursorAnchor = nil
             self.lastClickEvent = nil
             self.symbolPopupState = nil
+            self.globalSearch.isPresented = false
+            self.indexedFiles = []
             self.editorController.clearDocument()
             self.attachedSourcesStore = AttachedSourcesStore(projectRootURL: detected.rootURL)
 
             reloadProjectTree(rootURL: detected.rootURL)
+            rebuildFileIndex(for: detected.rootURL)
             showBanner("Opened \(detected.name) (\(detected.buildSystem.displayTitle))")
             startJDTLS(for: detected.rootURL)
         } catch {
@@ -239,6 +254,9 @@ public final class WorkspaceViewModel {
     public func triggerFindInFile() {
         guard activeTab != nil else { return }
         dismissSymbolPopup()
+        if globalSearch.isPresented {
+            dismissGlobalSearch()
+        }
         editorController.triggerFind()
     }
 
@@ -502,6 +520,12 @@ public final class WorkspaceViewModel {
 
     public func handleReservedShortcut(_ shortcut: IDEAShortcut) {
         switch shortcut {
+        case .globalSearch:
+            openGlobalSearch(tab: .findInFiles)
+        case .searchFiles:
+            openGlobalSearch(tab: .files)
+        case .searchSymbols:
+            openGlobalSearch(tab: .symbols)
         case .goToDeclaration:
             goToDefinitionAtCursor()
         case .goToImplementation:
@@ -511,7 +535,199 @@ public final class WorkspaceViewModel {
         case .findUsages:
             showUsagesAtCursor()
         default:
-            showBanner("\(shortcut.title) (\(shortcut.displayKeyCombo)) — ready for next phase")
+            showBanner("\(shortcut.title) (\(shortcut.displayKeyCombo))")
+        }
+    }
+
+    // MARK: - Phase 5 Global Search & File Index
+
+    public func openGlobalSearch(tab: GlobalSearchTab = .findInFiles) {
+        dismissSymbolPopup()
+        globalSearch.isPresented = true
+        globalSearch.activeTab = tab
+        globalSearch.selectedIndex = 0
+        runGlobalSearchQuery()
+    }
+
+    public func dismissGlobalSearch() {
+        guard globalSearch.isPresented else { return }
+        globalSearchTask?.cancel()
+        globalSearch.isPresented = false
+        globalSearch.isSearching = false
+        editorController.focus()
+    }
+
+    public func switchGlobalSearchTab(_ tab: GlobalSearchTab) {
+        globalSearch.activeTab = tab
+        globalSearch.selectedIndex = 0
+        runGlobalSearchQuery()
+    }
+
+    public func updateGlobalSearchQuery(_ query: String) {
+        globalSearch.query = query
+        globalSearch.selectedIndex = 0
+        runGlobalSearchQuery()
+    }
+
+    public func setGlobalSearchCaseSensitive(_ value: Bool) {
+        globalSearch.isCaseSensitive = value
+        globalSearch.selectedIndex = 0
+        runGlobalSearchQuery()
+    }
+
+    public func setGlobalSearchRegex(_ value: Bool) {
+        globalSearch.isRegex = value
+        globalSearch.selectedIndex = 0
+        runGlobalSearchQuery()
+    }
+
+    public func activateSelectedGlobalSearchResult() {
+        let idx = globalSearch.selectedIndex
+        switch globalSearch.activeTab {
+        case .findInFiles:
+            let flat = globalSearch.flatTextMatches
+            guard idx >= 0, idx < flat.count else { return }
+            openTextSearchMatch(flat[idx])
+        case .files:
+            guard idx >= 0, idx < globalSearch.fileMatches.count else { return }
+            openFileSearchMatch(globalSearch.fileMatches[idx])
+        case .symbols:
+            guard idx >= 0, idx < globalSearch.symbolMatches.count else { return }
+            openWorkspaceSymbol(globalSearch.symbolMatches[idx])
+        }
+    }
+
+    public func openTextSearchMatch(_ match: TextSearchMatch) {
+        dismissGlobalSearch()
+        openFile(match.fileURL, line: match.lineNumber, column: match.columnNumber, recordHistory: true)
+    }
+
+    public func openFileSearchMatch(_ match: FileIndexMatch) {
+        dismissGlobalSearch()
+        openFile(match.entry.url, line: 1, column: 1, recordHistory: true)
+    }
+
+    public func openWorkspaceSymbol(_ symbol: WorkspaceSymbolItem) {
+        dismissGlobalSearch()
+        Task { @MainActor [weak self] in
+            await self?.navigateToLSPLocation(symbol.location, recordHistory: true)
+        }
+    }
+
+    private func rebuildFileIndex(for rootURL: URL) {
+        fileIndexTask?.cancel()
+        fileIndexTask = Task { @MainActor [weak self] in
+            let entries = await ProjectFileIndexBuilder.buildIndex(rootURL: rootURL)
+            guard !Task.isCancelled, let self else { return }
+            self.indexedFiles = entries
+            if self.globalSearch.isPresented && self.globalSearch.activeTab == .files {
+                self.globalSearch.fileMatches = FuzzyFileMatcher.search(
+                    query: self.globalSearch.query,
+                    in: entries,
+                    limit: 100
+                )
+            }
+        }
+    }
+
+    private func runGlobalSearchQuery() {
+        globalSearchTask?.cancel()
+        globalSearch.statusNote = nil
+
+        let query = globalSearch.query
+        let tab = globalSearch.activeTab
+
+        switch tab {
+        case .files:
+            globalSearch.isSearching = false
+            globalSearch.fileMatches = FuzzyFileMatcher.search(
+                query: query,
+                in: indexedFiles,
+                limit: 100
+            )
+            return
+
+        case .findInFiles:
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let rootURL = project?.rootURL else {
+                globalSearch.isSearching = false
+                globalSearch.textGroups = []
+                globalSearch.textTotalCount = 0
+                globalSearch.textTruncated = false
+                if project == nil {
+                    globalSearch.statusNote = "Open a Java project first."
+                }
+                return
+            }
+
+            let options = GlobalTextSearchOptions(
+                isCaseSensitive: globalSearch.isCaseSensitive,
+                isRegex: globalSearch.isRegex,
+                maxTotalMatches: 500
+            )
+            globalSearch.isSearching = true
+            globalSearchTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(110))
+                guard !Task.isCancelled, let self else { return }
+                do {
+                    let result = try await self.textSearchService.search(
+                        query: query,
+                        in: rootURL,
+                        options: options
+                    )
+                    guard !Task.isCancelled else { return }
+                    self.globalSearch.isSearching = false
+                    self.globalSearch.textGroups = result.groups
+                    self.globalSearch.textTotalCount = result.totalMatchCount
+                    self.globalSearch.usedRipgrep = result.usedRipgrep
+                    self.globalSearch.textTruncated = result.truncated
+                    self.globalSearch.selectedIndex = 0
+                } catch is CancellationError {
+                    // Superseded by newer typing
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.globalSearch.isSearching = false
+                    self.globalSearch.statusNote = error.localizedDescription
+                }
+            }
+
+        case .symbols:
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                globalSearch.isSearching = false
+                globalSearch.symbolMatches = []
+                return
+            }
+            guard let jdtlsService else {
+                globalSearch.isSearching = false
+                globalSearch.symbolMatches = []
+                globalSearch.statusNote = "Open a Java project to query JDT LS symbols."
+                return
+            }
+
+            globalSearch.isSearching = true
+            globalSearchTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled, let self else { return }
+                do {
+                    let symbols = try await jdtlsService.workspaceSymbols(query: trimmed)
+                    guard !Task.isCancelled else { return }
+                    self.globalSearch.isSearching = false
+                    self.globalSearch.symbolMatches = Array(symbols.prefix(120))
+                    self.globalSearch.selectedIndex = 0
+                    if symbols.isEmpty && self.jdtlsStatus.isIndexingOrStarting {
+                        self.globalSearch.statusNote = "Java Language Server is still indexing…"
+                    }
+                } catch is CancellationError {
+                    // Cancelled by newer keystroke
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.globalSearch.isSearching = false
+                    self.globalSearch.statusNote = self.jdtlsStatus.isIndexingOrStarting
+                        ? "Java Language Server is still indexing…"
+                        : error.localizedDescription
+                }
+            }
         }
     }
 
@@ -1079,6 +1295,32 @@ public final class WorkspaceViewModel {
     }
 
     private func handleMonitorKeyDown(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        sawNonShiftKeySinceShiftDown = true
+
+        if globalSearch.isPresented {
+            let count = globalSearch.currentResultCount
+            switch keyCode {
+            case 53: // Esc
+                dismissGlobalSearch()
+                return true
+            case 125: // Down Arrow
+                if count > 0 {
+                    globalSearch.selectedIndex = (globalSearch.selectedIndex + 1) % count
+                }
+                return true
+            case 126: // Up Arrow
+                if count > 0 {
+                    globalSearch.selectedIndex = (globalSearch.selectedIndex - 1 + count) % count
+                }
+                return true
+            case 36, 76: // Return / Enter
+                activateSelectedGlobalSearchResult()
+                return true
+            default:
+                break
+            }
+        }
+
         // Handle popup keyboard navigation even when WKWebView currently holds first responder.
         if var popup = symbolPopupState {
             let items = popup.visibleItems
@@ -1117,6 +1359,54 @@ public final class WorkspaceViewModel {
         }
 
         return false
+    }
+
+    private func installDoubleShiftMonitor() {
+        flagsMonitorToken.token = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let keyCode = event.keyCode
+            let modifiers = event.modifierFlags
+            let timestamp = event.timestamp
+            MainActor.assumeIsolated {
+                self?.handleModifierFlagsChanged(keyCode: keyCode, modifiers: modifiers, timestamp: timestamp)
+            }
+            return event
+        }
+    }
+
+    private func handleModifierFlagsChanged(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        timestamp: TimeInterval
+    ) {
+        let isShiftKey = (keyCode == 56 || keyCode == 60)
+        let cleanModifiers = modifiers.intersection(.deviceIndependentFlagsMask)
+
+        if !isShiftKey {
+            lastShiftReleaseTime = nil
+            wasShiftPressed = false
+            return
+        }
+
+        let shiftNowDown = cleanModifiers == .shift
+        if shiftNowDown && !wasShiftPressed {
+            wasShiftPressed = true
+            sawNonShiftKeySinceShiftDown = false
+        } else if cleanModifiers.isEmpty && wasShiftPressed {
+            wasShiftPressed = false
+            guard !sawNonShiftKeySinceShiftDown else {
+                lastShiftReleaseTime = nil
+                return
+            }
+            if let prev = lastShiftReleaseTime, (timestamp - prev) <= 0.38 {
+                lastShiftReleaseTime = nil
+                openGlobalSearch(tab: .files)
+            } else {
+                lastShiftReleaseTime = timestamp
+            }
+        } else {
+            wasShiftPressed = false
+            lastShiftReleaseTime = nil
+        }
     }
 }
 

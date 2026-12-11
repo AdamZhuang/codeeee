@@ -48,6 +48,18 @@ public struct EditorTabBarView: View {
 
                 Spacer(minLength: 8)
 
+                if viewModel.project != nil {
+                    Button {
+                        viewModel.openGlobalSearch(tab: .findInFiles)
+                    } label: {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.trailing, viewModel.activeTab == nil ? 10 : 6)
+                    .help("Find in Files (\(IDEAShortcut.globalSearch.displayKeyCombo)) / Files (\(IDEAShortcut.searchFiles.displayKeyCombo))")
+                }
+
                 if let activeTab = viewModel.activeTab {
                     HStack(spacing: 8) {
                         if activeTab.sourceOrigin.isDependency {

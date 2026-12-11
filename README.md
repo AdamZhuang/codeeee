@@ -1,40 +1,80 @@
 # Java Code Viewer (CodeViewer)
 
-A lightweight native macOS Java code viewer built with **SwiftUI + WKWebView + offline Monaco Editor + Eclipse JDT Language Server**, following IntelliJ IDEA (macOS default) shortcuts and interaction patterns.
+A lightweight native macOS Java code viewer built with **SwiftUI + WKWebView + offline Monaco Editor + Eclipse JDT Language Server + ripgrep**, aligned with **IntelliJ IDEA (macOS default)** shortcuts and interaction patterns.
 
-## Implemented Capabilities (Phases 1–4)
+## Features
 
-- **Non-sandboxed macOS Swift Package (`Package.swift`)**: Builds via `swift build`, `swift test`, and `xcodebuild`, with no App Sandbox so Eclipse JDT LS and future `ripgrep` subprocesses run unrestricted across arbitrary local project directories.
+- **Non-Sandboxed macOS Swift Package (`Package.swift`)**: Builds with `swift build`, `swift test`, and `xcodebuild` without App Sandbox restrictions, allowing unrestricted local directory access and subprocess execution (`jdtls`, `rg`).
 - **Project Opening & Lazy File Tree**:
-  - Opens any local Java project folder via `NSOpenPanel` (`⌘O`) or CLI argument; detects `pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`.
-  - Lazy single-level directory loading; hides `.git`, `target`, `build`, `node_modules`, `.DS_Store` by default.
+  - Opens local Java projects via native `NSOpenPanel` (`⌘O`) or CLI argument; detects `pom.xml` (Maven) and `build.gradle` / `build.gradle.kts` / `settings.gradle` / `settings.gradle.kts` (Gradle).
+  - Lazily loads one directory level on expand; hides `.git`, `target`, `build`, `node_modules`, and `.DS_Store` by default (toggleable via sidebar eye button).
 - **Read-Only Offline Monaco Code Area**:
-  - Serves vendored `monaco-editor@0.58.0` static assets via `codeviewer://monaco/` `WKURLSchemeHandler` (zero CDN dependencies).
-  - Read-only Java syntax highlighting, line numbers, multi-tab header & status bar, `⌘F` find widget (`Enter` next, `⇧Enter` previous), and `⌘L` Go to Line/Column.
-- **Eclipse JDT LS, Code Navigation & Dependency Viewing**:
-  - Background JDT LS lifecycle with per-project isolated cache (`~/Library/Caches/CodeViewer/jdtls/workspaces/<project-hash>`), live indexing status in the status bar, stdio `Content-Length` JSON-RPC 2.0 client, and automatic `$/cancelRequest` cancellation.
-  - **Go to Declaration**: `⌘B` or `⌘+Click` (`textDocument/definition`). Clicking/pressing `⌘B` on a symbol's own declaration triggers **Show Usages** just like IntelliJ IDEA.
+  - Serves vendored `monaco-editor@0.58.0` static assets via `codeviewer://monaco/` `WKURLSchemeHandler` (zero external network calls).
+  - Java syntax highlighting, line numbers, multi-tab header, status bar, `⌘F` in-file search (`Enter` next, `⇧Enter` previous, match highlights), and `⌘L` Go to Line/Column.
+- **Eclipse JDT LS Navigation & Dependency Viewing**:
+  - Background JDT LS lifecycle with per-project index cache (`~/Library/Caches/CodeViewer/jdtls/workspaces/<project-hash>`) and status bar progress (`$/progress`, `language/status`).
+  - Automatic `$/cancelRequest` cancellation on rapid clicks/typing.
+  - **Go to Declaration**: `⌘B` / `⌘+Click` (`textDocument/definition`). Triggering `⌘+Click` / `⌘B` on a symbol's own declaration opens **Show Usages** just like IntelliJ IDEA.
   - **Interface <-> Implementation Navigation**:
-    - `⌥⌘B` or `⌥⌘+Click`: Go to Implementation(s) (`textDocument/implementation`). Jumps directly when 1 result exists; shows cursor-anchored IDEA popup when multiple exist.
-    - `⌘U`: Go to Super Method / Class (`textDocument/prepareTypeHierarchy` + `typeHierarchy/supertypes` + `textDocument/documentSymbol` signature matching). Jumps directly on 1 match; shows popup when multiple super declarations exist.
-  - **IDEA-Style Show Usages / Callers Popup**:
-    - `⌥⌘F7` (or `⌥+Click`, or `⌘+Click` on a method declaration) runs `textDocument/references` (`includeDeclaration: false`).
-    - Cursor-anchored popup displays file name, line number, single-line truncated snippet, and lightweight reference kind tags (`Call`, `:: Ref`, `Import`, `Usage`) with an `All / Calls` filter and `↑↓` / `⏎` / `Esc` keyboard navigation.
-  - **Dependency Source & Decompiled Viewing**: Supports `jdt://` URIs via `java/classFileContents`, `Dependency Source` / `Decompiled` markers, nested navigation inside dependency views, and persistent **Attach Sources…** (`*-sources.jar`).
-- **Back & Forward History (`⌘[`, `⌘]`, Mouse Side Buttons)**:
-  - Tracks file URI (including `jdt://` dependency views), cursor line/column, and Monaco `scrollTop` across cross-file, same-file, popup, and Go to Line jumps.
+    - `⌥⌘B` / `⌥⌘+Click`: Go to Implementation(s) (`textDocument/implementation`); direct jump for 1 match, cursor-anchored IDEA popup for multiple matches.
+    - `⌘U`: Go to Super Method / Class (`textDocument/prepareTypeHierarchy` + `typeHierarchy/supertypes` + `textDocument/documentSymbol`).
+  - **Show Usages / Callers Popup**: `⌥⌘F7` (or `⌥+Click`, or `⌘+Click` on declaration) via `textDocument/references` (`includeDeclaration: false`), with file/line/truncated snippet rows, `Call` / `:: Ref` / `Import` classification, `All / Calls` filter, and `↑↓` / `⏎` / `Esc` navigation.
+  - **Dependency Code & Attach Sources**: `jdt://` URIs via `java/classFileContents` (showing `Dependency Source` or `Decompiled` badge, nested navigation inside dependency views, and persistent **Attach Sources…** for `*-sources.jar`).
+- **Global Search & Search Everywhere**:
+  - **Find in Files (`⌘⇧F`)**: Powered by `ripgrep` (`rg`, respecting `.gitignore` including `--no-require-git`), grouped by file with line numbers and truncated snippets (with a pure-Swift `.gitignore`-aware fallback if `rg` is absent).
+  - **Search Files (`⌘⇧O` / `Double ⇧`)**: Async background file index with IDEA-style camelCase/substring fuzzy matching.
+  - **Search Symbols (`⌥⌘O`)**: `workspace/symbol` across workspace and dependency JARs (including `jdt://` targets).
+- **Back & Forward Navigation (`⌘[`, `⌘]`, Mouse Side Buttons)**:
+  - Unified history stack tracking URI (local files and `jdt://` documents), cursor line/column, and Monaco `scrollTop`.
 
-## Setup JDT LS Runtime (Local Cache, Not Committed to Git)
+## IntelliJ IDEA (macOS Default) Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘O` | Open Java Project |
+| `⌘W` | Close Active Tab |
+| `⌘[` / `⌘]` / Mouse Side Buttons | Navigate Back / Forward |
+| `⌘F` (`Enter` / `⇧Enter`, `⌘G` / `⇧⌘G`) | Find in Current File |
+| `⌘⇧F` | Find in Files (ripgrep) |
+| `⌘⇧O` / `Double ⇧` | Search Files (Fuzzy / CamelCase) |
+| `⌥⌘O` | Search Workspace & Dependency Symbols |
+| `⌘L` | Go to Line / Column |
+| `⌘B` / `⌘+Click` | Go to Declaration (or Usages if on declaration) |
+| `⌥⌘B` / `⌥⌘+Click` | Go to Implementation(s) |
+| `⌘U` | Go to Super Method / Class |
+| `⌥⌘F7` / `⌥+Click` | Show Usages / Callers |
+
+## Offline Runtime Setup (Not Committed to Git)
 
 ```bash
+# Optional: refresh vendored Monaco Editor assets (already included under Sources/CodeViewerApp/Resources/Monaco/vs)
+./Scripts/vendor-monaco.sh 0.58.0
+
+# Download Eclipse JDT LS 1.64.0 + OpenJDK 25 runtime into ~/Library/Caches/CodeViewer/
 ./Scripts/vendor-jdtls.sh --with-jdk
+
+# Download standalone macOS arm64 ripgrep into ~/Library/Caches/CodeViewer/bin/rg
+./Scripts/vendor-ripgrep.sh
 ```
 
 ## Build, Test, and Run
 
 ```bash
+# Build
 swift build
+
+# Run unit & live JDT LS tests
 swift test
+
+# Run the 1,560+ file multi-module benchmark
+CODEVIEWER_RUN_LARGE_BENCH=1 swift test --filter LargeProjectBenchmarkTests
+
+# Run directly from CLI
+swift run CodeViewerApp
+swift run CodeViewerApp /path/to/java-project
+
+# Package standalone .app bundle (bundles Monaco + rg if cached, without App Sandbox)
 ./Scripts/build-app.sh debug
+./Scripts/build-app.sh release
 open .build/CodeViewer.app
 ```

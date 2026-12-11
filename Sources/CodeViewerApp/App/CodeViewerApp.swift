@@ -62,10 +62,20 @@ struct CodeViewerApp: App {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(viewModel.activeTab == nil)
 
-                Button("Global Search…") {
-                    viewModel.handleReservedShortcut(.globalSearch)
+                Button("Find in Files…") {
+                    viewModel.openGlobalSearch(tab: .findInFiles)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Button("Search Files…") {
+                    viewModel.openGlobalSearch(tab: .files)
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("Search Symbols…") {
+                    viewModel.openGlobalSearch(tab: .symbols)
+                }
+                .keyboardShortcut("o", modifiers: [.command, .option])
             }
 
             CommandMenu("Navigate") {
