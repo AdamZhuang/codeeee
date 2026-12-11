@@ -26,6 +26,15 @@ final class EditorBridgeProtocolTests: XCTestCase {
         ).javaScriptInvocation()
         XCTAssertTrue(revealJS.contains("\"command\":\"revealLocation\""))
         XCTAssertTrue(revealJS.contains("\"endColumn\":22"))
+
+        let darcula = AppThemeRegistry.palette(for: .darcula).monacoDefinition
+        let themeJS = try EditorBridgeCommand.setTheme(darcula).javaScriptInvocation()
+        XCTAssertTrue(themeJS.contains("\"command\":\"setTheme\""))
+        XCTAssertTrue(themeJS.contains("\"id\":\"darcula\""))
+
+        let pulseJS = try EditorBridgeCommand.pulseClick(line: 12, column: 8).javaScriptInvocation()
+        XCTAssertTrue(pulseJS.contains("\"command\":\"pulseClick\""))
+        XCTAssertTrue(pulseJS.contains("\"line\":12"))
     }
 
     func testParsesReadyCursorClickAndScrollEvents() throws {
@@ -87,6 +96,27 @@ final class EditorBridgeProtocolTests: XCTestCase {
                 shiftKey: false,
                 ctrlKey: false,
                 wordAtPosition: "executeQuery"
+            ))
+        )
+
+        let hoverEvent = try EditorBridgeEventParser.parse(messageBody: [
+            "type": "cmdHoverChanged",
+            "payload": [
+                "uri": "file:///repo/Foo.java",
+                "active": true,
+                "line": 18,
+                "column": 29,
+                "wordAtPosition": "withApiKey"
+            ]
+        ])
+        XCTAssertEqual(
+            hoverEvent,
+            .cmdHoverChanged(EditorHoverEvent(
+                uri: "file:///repo/Foo.java",
+                active: true,
+                line: 18,
+                column: 29,
+                wordAtPosition: "withApiKey"
             ))
         )
     }

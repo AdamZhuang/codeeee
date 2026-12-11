@@ -281,6 +281,121 @@ final class JDTIntegrationLiveTests: XCTestCase {
         await service.shutdown()
     }
 
+    func testMavenPomProjectEarlyDidOpenAndChainedBuilderNavigation() async throws {
+        let locator = JDTLSRuntimeLocator()
+        do {
+            _ = try locator.locate()
+        } catch {
+            throw XCTSkip("Skipping live JDT LS Maven test: \(error.localizedDescription)")
+        }
+
+        let mavenProjectDir = tempRoot.appendingPathComponent("maven-builder-demo", isDirectory: true)
+        let pkgDir = mavenProjectDir.appendingPathComponent("src/main/java/com/demo/agent", isDirectory: true)
+        try FileManager.default.createDirectory(at: pkgDir, withIntermediateDirectories: true)
+
+        let pomXML = """
+        <project xmlns="http://maven.apache.org/POM/4.0.0"
+                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                 xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.demo</groupId>
+            <artifactId>maven-builder-demo</artifactId>
+            <version>1.0.0</version>
+            <properties>
+                <maven.compiler.source>17</maven.compiler.source>
+                <maven.compiler.target>17</maven.compiler.target>
+            </properties>
+        </project>
+        """
+        try pomXML.write(to: mavenProjectDir.appendingPathComponent("pom.xml"), atomically: true, encoding: .utf8)
+
+        let configSource = """
+        package com.demo.agent;
+
+        public class ReactAgentConfig {
+            private String apiKey;
+            private String model;
+
+            public ReactAgentConfig() {
+            }
+
+            public ReactAgentConfig withApiKey(String apiKey) {
+                this.apiKey = apiKey;
+                return this;
+            }
+
+            public ReactAgentConfig withModel(String model) {
+                this.model = model;
+                return this;
+            }
+        }
+        """
+        let configURL = pkgDir.appendingPathComponent("ReactAgentConfig.java")
+        try configSource.write(to: configURL, atomically: true, encoding: .utf8)
+
+        let bootstrapSource = """
+        package com.demo.agent;
+
+        public class AgentBootstrap {
+            public ReactAgentConfig create() {
+                return new ReactAgentConfig()
+                    .withApiKey("sk-test")
+                    .withModel("gpt-5");
+            }
+        }
+        """
+        let bootstrapURL = pkgDir.appendingPathComponent("AgentBootstrap.java")
+        try bootstrapSource.write(to: bootstrapURL, atomically: true, encoding: .utf8)
+
+        let cache = JDTLSWorkspaceCache(baseDirectory: tempRoot.appendingPathComponent("maven-cache", isDirectory: true))
+        let statusBox = StatusRecorder()
+        let service = JDTLSService(
+            workspaceCache: cache,
+            runtimeLocator: locator,
+            onStatusChange: { status in
+                statusBox.record(status)
+            }
+        )
+
+        let configURI = configURL.standardizedFileURL.absoluteString
+        let bootstrapURI = bootstrapURL.standardizedFileURL.absoluteString
+
+        // Simulate user clicking files in the tree BEFORE JDT LS finishes starting/importing Maven
+        await service.didOpenDocument(uri: configURI, languageID: "java", text: configSource)
+        await service.didOpenDocument(uri: bootstrapURI, languageID: "java", text: bootstrapSource)
+        let pendingBeforeStart = await service.pendingOpenCount()
+        XCTAssertEqual(pendingBeforeStart, 2)
+
+        await service.start(projectRootURL: mavenProjectDir)
+
+        let deadline = Date().addingTimeInterval(45)
+        while Date() < deadline {
+            if statusBox.isReady { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertTrue(statusBox.isReady, "Maven JDT LS did not reach ready state: \(statusBox.history)")
+        try await Task.sleep(for: .milliseconds(300))
+
+        // 1. Chained builder call `.withApiKey("sk-test")` on AgentBootstrap.java line 6 col 15 -> ReactAgentConfig.java line 10
+        let defLocations = try await service.definition(uri: bootstrapURI, line: 6, column: 15)
+        let firstDef = try XCTUnwrap(defLocations.first, "Expected definition for chained .withApiKey(...)")
+        XCTAssertEqual(URL(string: firstDef.uri)?.lastPathComponent, "ReactAgentConfig.java")
+        XCTAssertEqual(firstDef.range.start.oneBasedLine, 10)
+
+        // 2. Clicking on `withApiKey` declaration itself (line 10, col 30) -> either self or empty,
+        //    and declaration identifier + references still resolve callers in AgentBootstrap.java!
+        let declCheck = await service.isCursorOnDeclarationIdentifier(uri: configURI, line: 10, column: 30)
+        XCTAssertTrue(declCheck, "Expected isCursorOnDeclarationIdentifier true on withApiKey declaration")
+
+        let builderRefs = try await service.references(uri: configURI, line: 10, column: 30, includeDeclaration: false)
+        print("LIVE_MAVEN_WITHAPIKEY_REFS:", builderRefs)
+        let firstRef = try XCTUnwrap(builderRefs.first, "Expected AgentBootstrap.java caller for withApiKey")
+        XCTAssertEqual(URL(string: firstRef.uri)?.lastPathComponent, "AgentBootstrap.java")
+        XCTAssertEqual(firstRef.range.start.oneBasedLine, 6)
+
+        await service.shutdown()
+    }
+
     private func runTool(_ executable: URL, args: [String]) throws {
         let proc = Process()
         proc.executableURL = executable

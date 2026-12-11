@@ -41,6 +41,24 @@ public enum JDTLSServiceStatus: Equatable, Sendable {
             return "JDT LS: Error (\(reason))"
         }
     }
+
+    public var progressDetail: String {
+        switch self {
+        case .starting:
+            return "正在启动 Java 语言服务器"
+        case .indexing(let message, let percentage):
+            if let percentage {
+                return "\(message) \(percentage)%"
+            }
+            return message
+        case .ready:
+            return "索引完成"
+        case .stopped:
+            return "未启动"
+        case .unavailable(let reason), .failed(let reason):
+            return reason
+        }
+    }
 }
 
 public struct SupertypeTarget: Equatable, Sendable {
@@ -65,6 +83,7 @@ public protocol JDTLSClientProtocol: Sendable {
     func superTargets(uri: String, line: Int, column: Int) async throws -> [SupertypeTarget]
     func references(uri: String, line: Int, column: Int, includeDeclaration: Bool) async throws -> [LSPLocation]
     func workspaceSymbols(query: String) async throws -> [WorkspaceSymbolItem]
+    func isCursorOnDeclarationIdentifier(uri: String, line: Int, column: Int) async -> Bool
     func classFileContents(uri: String) async throws -> String?
     func cancelActiveNavigationRequest() async
 }
@@ -78,10 +97,19 @@ public actor JDTLSService: JDTLSClientProtocol {
     private var client: LSPClient?
     private var transport: StdioProcessLSPTransport?
     private var openedURIs: Set<String> = []
+    private var pendingOpenDocuments: [String: PendingDocument] = [:]
+    private var openedDocumentsSnapshot: [String: PendingDocument] = [:]
+    private var openedBeforeReadyURIs: Set<String> = []
     private var activeNavigationTask: Task<Void, Never>?
     private var navigationGeneration: Int = 0
     private var isInitialized = false
+    private var hasReachedReady = false
     private var activeProgressTitles: [String: String] = [:]
+
+    private struct PendingDocument: Sendable {
+        let languageID: String
+        let text: String
+    }
 
     public init(
         workspaceCache: JDTLSWorkspaceCache = JDTLSWorkspaceCache(),
@@ -96,7 +124,9 @@ public actor JDTLSService: JDTLSClientProtocol {
     }
 
     public func start(projectRootURL: URL) async {
-        await shutdown()
+        if client != nil || isInitialized {
+            await shutdown()
+        }
         onStatusChange(.starting)
 
         let runtime: JDTLSRuntimeConfiguration
@@ -138,35 +168,64 @@ public actor JDTLSService: JDTLSClientProtocol {
         await lspClient.start()
 
         do {
-            let initParams = JDTLSInitializeParams(
-                processId: Int(ProcessInfo.processInfo.processIdentifier),
-                rootURL: projectRootURL
-            )
-            let _: JSONValue = try await lspClient.sendRequest(
-                method: "initialize",
-                params: initParams,
-                responseType: JSONValue.self
-            )
-            try await lspClient.sendNotification(method: "initialized", params: LSPEmptyParams())
-            isInitialized = true
-            onStatusChange(.indexing(message: "Importing project…", percentage: nil))
+            try await performInitializeHandshake(on: lspClient, rootURL: projectRootURL)
         } catch {
             onStatusChange(.failed(error.localizedDescription))
         }
     }
 
+    /// Starts initialization on an injected `LSPTransport` (used for deterministic unit testing of `didOpen` races).
+    public func attachAndInitializeForTesting(transport: LSPTransport, rootURL: URL) async throws {
+        let lspClient = LSPClient(transport: transport) { [weak self] notification in
+            Task {
+                await self?.handleNotification(notification)
+            }
+        }
+        self.client = lspClient
+        await lspClient.start()
+        try await performInitializeHandshake(on: lspClient, rootURL: rootURL)
+    }
+
+    private func performInitializeHandshake(on lspClient: LSPClient, rootURL: URL) async throws {
+        let initParams = JDTLSInitializeParams(
+            processId: Int(ProcessInfo.processInfo.processIdentifier),
+            rootURL: rootURL
+        )
+        let _: JSONValue = try await lspClient.sendRequest(
+            method: "initialize",
+            params: initParams,
+            responseType: JSONValue.self
+        )
+        try await lspClient.sendNotification(method: "initialized", params: LSPEmptyParams())
+        isInitialized = true
+        onStatusChange(.indexing(message: "Importing project…", percentage: nil))
+        await flushPendingOpenDocuments()
+    }
+
     public func shutdown() async {
         cancelActiveNavigationRequest()
         isInitialized = false
+        hasReachedReady = false
         openedURIs.removeAll()
+        pendingOpenDocuments.removeAll()
+        openedDocumentsSnapshot.removeAll()
+        openedBeforeReadyURIs.removeAll()
         activeProgressTitles.removeAll()
 
         if let client {
-            _ = try? await client.sendRequest(
-                method: "shutdown",
-                params: LSPEmptyParams(),
-                responseType: JSONValue.self
-            )
+            let shutdownTask = Task {
+                _ = try? await client.sendRequest(
+                    method: "shutdown",
+                    params: LSPEmptyParams(),
+                    responseType: JSONValue.self
+                )
+            }
+            let timeoutTask = Task {
+                try? await Task.sleep(for: .milliseconds(800))
+                shutdownTask.cancel()
+            }
+            _ = await shutdownTask.result
+            timeoutTask.cancel()
             try? await client.sendNotification(method: "exit", params: LSPEmptyParams())
             await client.stop()
             self.client = nil
@@ -180,7 +239,18 @@ public actor JDTLSService: JDTLSClientProtocol {
     }
 
     public func didOpenDocument(uri: String, languageID: String, text: String) async {
-        guard isInitialized, let client else { return }
+        let doc = PendingDocument(languageID: languageID, text: text)
+        openedDocumentsSnapshot[uri] = doc
+
+        guard isInitialized, let client else {
+            pendingOpenDocuments[uri] = doc
+            return
+        }
+
+        if !hasReachedReady {
+            openedBeforeReadyURIs.insert(uri)
+        }
+
         guard !openedURIs.contains(uri) else { return }
         openedURIs.insert(uri)
 
@@ -196,6 +266,10 @@ public actor JDTLSService: JDTLSClientProtocol {
     }
 
     public func didCloseDocument(uri: String) async {
+        pendingOpenDocuments.removeValue(forKey: uri)
+        openedDocumentsSnapshot.removeValue(forKey: uri)
+        openedBeforeReadyURIs.remove(uri)
+
         guard isInitialized, let client else { return }
         guard openedURIs.remove(uri) != nil else { return }
 
@@ -203,6 +277,41 @@ public actor JDTLSService: JDTLSClientProtocol {
             textDocument: LSPTextDocumentIdentifier(uri: uri)
         )
         try? await client.sendNotification(method: "textDocument/didClose", params: params)
+    }
+
+    public func pendingOpenCount() -> Int {
+        pendingOpenDocuments.count
+    }
+
+    public func openedDocumentCount() -> Int {
+        openedURIs.count
+    }
+
+    private func flushPendingOpenDocuments() async {
+        guard isInitialized, !pendingOpenDocuments.isEmpty else { return }
+        let queued = pendingOpenDocuments
+        pendingOpenDocuments.removeAll()
+        for (uri, doc) in queued {
+            await didOpenDocument(uri: uri, languageID: doc.languageID, text: doc.text)
+        }
+    }
+
+    private func resyncDocumentsOpenedBeforeReady() async {
+        guard isInitialized, let client, !openedBeforeReadyURIs.isEmpty else { return }
+        let urisToResync = openedBeforeReadyURIs
+        openedBeforeReadyURIs.removeAll()
+
+        for uri in urisToResync {
+            guard let doc = openedDocumentsSnapshot[uri] else { continue }
+            if openedURIs.contains(uri) {
+                let closeParams = LSPDidCloseTextDocumentParams(
+                    textDocument: LSPTextDocumentIdentifier(uri: uri)
+                )
+                try? await client.sendNotification(method: "textDocument/didClose", params: closeParams)
+                openedURIs.remove(uri)
+            }
+            await didOpenDocument(uri: uri, languageID: doc.languageID, text: doc.text)
+        }
     }
 
     public func cancelActiveNavigationRequest() {
@@ -452,6 +561,38 @@ public actor JDTLSService: JDTLSClientProtocol {
         }
     }
 
+    public func isCursorOnDeclarationIdentifier(uri: String, line: Int, column: Int) async -> Bool {
+        guard isInitialized, let client else { return false }
+        let result: LSPDocumentSymbolResult? = try? await client.sendRequest(
+            method: "textDocument/documentSymbol",
+            params: LSPDocumentSymbolParams(textDocument: LSPTextDocumentIdentifier(uri: uri)),
+            responseType: LSPDocumentSymbolResult.self
+        )
+        guard let symbols = result?.symbols, !symbols.isEmpty else {
+            return false
+        }
+        let pos = LSPPosition.fromOneBased(line: line, column: column)
+        return Self.containsSelectionRange(position: pos, in: symbols)
+    }
+
+    private static func containsSelectionRange(position: LSPPosition, in symbols: [LSPDocumentSymbol]) -> Bool {
+        for symbol in symbols {
+            let sel = symbol.selectionRange
+            let onSameStartLine = position.line >= sel.start.line && position.line <= sel.end.line
+            if onSameStartLine {
+                let afterStart = (position.line > sel.start.line) || (position.character >= sel.start.character)
+                let beforeEnd = (position.line < sel.end.line) || (position.character <= sel.end.character)
+                if afterStart && beforeEnd {
+                    return true
+                }
+            }
+            if let children = symbol.children, containsSelectionRange(position: position, in: children) {
+                return true
+            }
+        }
+        return false
+    }
+
     public func classFileContents(uri: String) async throws -> String? {
         guard isInitialized, let client else {
             throw LSPClientError.notStarted
@@ -530,7 +671,7 @@ public actor JDTLSService: JDTLSClientProtocol {
         }
     }
 
-    private func handleNotification(_ notification: LSPNotificationMessage) {
+    private func handleNotification(_ notification: LSPNotificationMessage) async {
         guard let update = JDTLSProgressUpdate.parse(method: notification.method, params: notification.params) else {
             return
         }
@@ -538,6 +679,8 @@ public actor JDTLSService: JDTLSClientProtocol {
         case .languageStatus(let type, let message):
             switch type {
             case "Started":
+                hasReachedReady = true
+                await resyncDocumentsOpenedBeforeReady()
                 onStatusChange(.ready)
             case "Error":
                 onStatusChange(.failed(message.isEmpty ? "Initialization error" : message))

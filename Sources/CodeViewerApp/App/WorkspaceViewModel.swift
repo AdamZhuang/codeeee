@@ -2,7 +2,18 @@ import AppKit
 import CodeViewerCore
 import Foundation
 import Observation
+import SwiftUI
 import UniformTypeIdentifiers
+
+public struct IndexingNoticeState: Equatable, Sendable {
+    public let message: String
+    public let anchorRect: EditorAnchorRect?
+
+    public init(message: String, anchorRect: EditorAnchorRect?) {
+        self.message = message
+        self.anchorRect = anchorRect
+    }
+}
 
 @Observable
 @MainActor
@@ -21,9 +32,31 @@ public final class WorkspaceViewModel {
     public private(set) var jdtlsStatus: JDTLSServiceStatus = .stopped
     public private(set) var isNavigatingDefinition: Bool = false
     public var symbolPopupState: SymbolPopupState?
+    public var indexingNotice: IndexingNoticeState?
     public var globalSearch = GlobalSearchState()
     public private(set) var indexedFiles: [IndexedFileEntry] = []
     public var indexedFileCount: Int { indexedFiles.count }
+
+    public private(set) var themePreference: ThemePreference
+    public var systemIsDark: Bool = true
+    private let themeStore = ThemePreferenceStore()
+
+    public var resolvedThemeID: AppThemeID {
+        themePreference.resolvedThemeID(systemIsDark: systemIsDark)
+    }
+
+    public var activePalette: ThemePalette {
+        AppThemeRegistry.palette(for: resolvedThemeID)
+    }
+
+    public var preferredColorScheme: ColorScheme? {
+        switch themePreference {
+        case .followSystem:
+            return nil
+        case .fixed(let id):
+            return id.isDark ? .dark : .light
+        }
+    }
 
     public var isGoToLineSheetPresented: Bool = false
     public var showIgnoredDirectories: Bool = false {
@@ -36,6 +69,7 @@ public final class WorkspaceViewModel {
 
     public let editorController = MonacoEditorController()
     private var bannerClearTask: Task<Void, Never>?
+    private var indexingNoticeClearTask: Task<Void, Never>?
     private let mouseMonitorToken = EventMonitorToken()
     private let keyMonitorToken = EventMonitorToken()
     private let flagsMonitorToken = EventMonitorToken()
@@ -58,12 +92,30 @@ public final class WorkspaceViewModel {
     }
 
     public init() {
+        self.themePreference = themeStore.load()
+        self.systemIsDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         editorController.onEvent = { [weak self] event in
             self?.handleBridgeEvent(event)
         }
+        editorController.setTheme(activePalette.monacoDefinition)
         installMouseBackForwardMonitor()
         installKeyboardMonitor()
         installDoubleShiftMonitor()
+    }
+
+    public func setThemePreference(_ preference: ThemePreference) {
+        themePreference = preference
+        themeStore.save(preference)
+        editorController.setTheme(activePalette.monacoDefinition)
+    }
+
+    public func updateSystemColorScheme(_ colorScheme: ColorScheme) {
+        let isDark = (colorScheme == .dark)
+        guard systemIsDark != isDark else { return }
+        systemIsDark = isDark
+        if case .followSystem = themePreference {
+            editorController.setTheme(activePalette.monacoDefinition)
+        }
     }
 
     public func openProjectPanel() {
@@ -299,6 +351,7 @@ public final class WorkspaceViewModel {
 
     public func goToDefinitionAtCursor() {
         guard let tab = activeTab else { return }
+        editorController.pulseClick(line: tab.cursorLine, column: tab.cursorColumn)
         goToDefinition(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
     }
 
@@ -307,6 +360,9 @@ public final class WorkspaceViewModel {
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        if jdtlsStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor()
+        }
         let symbolHint = wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
         runNavigationTask { [weak self] in
@@ -314,15 +370,27 @@ public final class WorkspaceViewModel {
             let locations = try await jdtlsService.definition(uri: uri, line: line, column: column)
             guard !Task.isCancelled else { return }
 
-            guard let target = locations.first else {
+            if locations.isEmpty {
+                if !self.jdtlsStatus.isIndexingOrStarting,
+                   await jdtlsService.isCursorOnDeclarationIdentifier(uri: uri, line: line, column: column) {
+                    await self.executeShowUsages(
+                        jdtlsService: jdtlsService,
+                        uri: uri,
+                        line: line,
+                        column: column,
+                        symbolTitle: symbolHint
+                    )
+                    return
+                }
                 self.showEmptyNavigationResult("Cannot find declaration to go to")
                 return
             }
 
+            let target = locations[0]
             // IDEA behavior: Cmd+Click / Cmd+B on a declaration itself shows its usages
             if locations.count == 1,
                target.uri == uri,
-               target.range.start.oneBasedLine == line {
+               Self.isClickOnSameDeclaration(line: line, column: column, targetRange: target.range) {
                 await self.executeShowUsages(
                     jdtlsService: jdtlsService,
                     uri: uri,
@@ -339,6 +407,7 @@ public final class WorkspaceViewModel {
 
     public func goToImplementationsAtCursor() {
         guard let tab = activeTab else { return }
+        editorController.pulseClick(line: tab.cursorLine, column: tab.cursorColumn)
         goToImplementations(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
     }
 
@@ -347,6 +416,9 @@ public final class WorkspaceViewModel {
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        if jdtlsStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor()
+        }
         let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
         runNavigationTask { [weak self] in
@@ -383,6 +455,7 @@ public final class WorkspaceViewModel {
 
     public func goToSuperMethodAtCursor() {
         guard let tab = activeTab else { return }
+        editorController.pulseClick(line: tab.cursorLine, column: tab.cursorColumn)
         goToSuperMethod(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
     }
 
@@ -391,6 +464,9 @@ public final class WorkspaceViewModel {
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        if jdtlsStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor()
+        }
         let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
         runNavigationTask { [weak self] in
@@ -427,6 +503,7 @@ public final class WorkspaceViewModel {
 
     public func showUsagesAtCursor() {
         guard let tab = activeTab else { return }
+        editorController.pulseClick(line: tab.cursorLine, column: tab.cursorColumn)
         let symbolTitle = wordAt(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn) ?? "symbol"
         showUsages(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn, symbolTitle: symbolTitle)
     }
@@ -436,6 +513,9 @@ public final class WorkspaceViewModel {
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        if jdtlsStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor()
+        }
         let resolvedTitle = symbolTitle ?? wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
         runNavigationTask { [weak self] in
@@ -837,10 +917,38 @@ public final class WorkspaceViewModel {
 
     private func showEmptyNavigationResult(_ fallbackMessage: String) {
         if jdtlsStatus.isIndexingOrStarting {
-            showBanner("Java Language Server is still indexing…")
+            showIndexingNoticeNearCursor()
         } else {
             showBanner(fallbackMessage)
         }
+    }
+
+    private func showIndexingNoticeNearCursor() {
+        let message = "正在建立项目索引（\(jdtlsStatus.progressDetail)），索引完成后可跳转"
+        indexingNotice = IndexingNoticeState(message: message, anchorRect: lastCursorAnchor)
+        showBanner(message)
+        indexingNoticeClearTask?.cancel()
+        indexingNoticeClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3.0))
+            guard !Task.isCancelled else { return }
+            self?.indexingNotice = nil
+        }
+    }
+
+    private static func isClickOnSameDeclaration(
+        line: Int,
+        column: Int,
+        targetRange: LSPRange
+    ) -> Bool {
+        let startLine = targetRange.start.oneBasedLine
+        let endLine = targetRange.end.oneBasedLine
+        let startCol = targetRange.start.oneBasedColumn
+        let endCol = targetRange.end.oneBasedColumn
+        guard startLine == line else { return false }
+        if endLine == startLine {
+            return column >= startCol && column <= max(startCol, endCol)
+        }
+        return true
     }
 
     private func buildCandidateItems(
@@ -976,9 +1084,13 @@ public final class WorkspaceViewModel {
 
     private func handleJDTLSStatusChange(_ status: JDTLSServiceStatus) {
         jdtlsStatus = status
-        if case .ready = status, let service = jdtlsService {
-            Task {
-                await syncOpenedTabsToJDTLS(service: service)
+        if status.isReady {
+            indexingNoticeClearTask?.cancel()
+            indexingNotice = nil
+            if let service = jdtlsService {
+                Task {
+                    await syncOpenedTabsToJDTLS(service: service)
+                }
             }
         }
     }
@@ -1213,6 +1325,8 @@ public final class WorkspaceViewModel {
                     symbolTitle: click.wordAtPosition
                 )
             }
+        case .cmdHoverChanged:
+            break
         case .scrollChanged(let scroll):
             if let idx = tabs.firstIndex(where: { $0.uri == scroll.uri }) {
                 tabs[idx].scrollTop = scroll.scrollTop

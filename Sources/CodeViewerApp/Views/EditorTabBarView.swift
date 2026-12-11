@@ -9,6 +9,7 @@ public struct EditorTabBarView: View {
     }
 
     public var body: some View {
+        let palette = viewModel.activePalette
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: 4) {
@@ -17,6 +18,7 @@ public struct EditorTabBarView: View {
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(viewModel.navigationHistory.canGoBack ? palette.primaryText : palette.secondaryText.opacity(0.45))
                     }
                     .buttonStyle(.borderless)
                     .disabled(!viewModel.navigationHistory.canGoBack)
@@ -27,6 +29,7 @@ public struct EditorTabBarView: View {
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(viewModel.navigationHistory.canGoForward ? palette.primaryText : palette.secondaryText.opacity(0.45))
                     }
                     .buttonStyle(.borderless)
                     .disabled(!viewModel.navigationHistory.canGoForward)
@@ -34,13 +37,13 @@ public struct EditorTabBarView: View {
                 }
                 .padding(.horizontal, 8)
 
-                Divider()
-                    .frame(height: 18)
+                palette.border
+                    .frame(width: 1, height: 18)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 2) {
                         ForEach(viewModel.tabs) { tab in
-                            tabChip(for: tab)
+                            tabChip(for: tab, palette: palette)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -48,20 +51,20 @@ public struct EditorTabBarView: View {
 
                 Spacer(minLength: 8)
 
-                if viewModel.project != nil {
-                    Button {
-                        viewModel.openGlobalSearch(tab: .findInFiles)
-                    } label: {
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.system(size: 11))
+                HStack(spacing: 8) {
+                    if viewModel.project != nil {
+                        Button {
+                            viewModel.openGlobalSearch(tab: .findInFiles)
+                        } label: {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Find in Files (\(IDEAShortcut.globalSearch.displayKeyCombo)) / Files (\(IDEAShortcut.searchFiles.displayKeyCombo))")
                     }
-                    .buttonStyle(.borderless)
-                    .padding(.trailing, viewModel.activeTab == nil ? 10 : 6)
-                    .help("Find in Files (\(IDEAShortcut.globalSearch.displayKeyCombo)) / Files (\(IDEAShortcut.searchFiles.displayKeyCombo))")
-                }
 
-                if let activeTab = viewModel.activeTab {
-                    HStack(spacing: 8) {
+                    if let activeTab = viewModel.activeTab {
                         if activeTab.sourceOrigin.isDependency {
                             Button("Attach Sources…") {
                                 viewModel.attachSourcesForActiveTab()
@@ -76,6 +79,7 @@ public struct EditorTabBarView: View {
                         } label: {
                             Image(systemName: "arrow.right.doc.on.clipboard")
                                 .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.borderless)
                         .help("Go to Declaration (\(IDEAShortcut.goToDeclaration.displayKeyCombo))")
@@ -85,6 +89,7 @@ public struct EditorTabBarView: View {
                         } label: {
                             Image(systemName: "arrow.down.right.circle")
                                 .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.borderless)
                         .help("Go to Implementation(s) (\(IDEAShortcut.goToImplementation.displayKeyCombo))")
@@ -94,6 +99,7 @@ public struct EditorTabBarView: View {
                         } label: {
                             Image(systemName: "arrow.up.right.circle")
                                 .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.borderless)
                         .help("Go to Super Method / Class (\(IDEAShortcut.goToSuperMethod.displayKeyCombo))")
@@ -103,6 +109,7 @@ public struct EditorTabBarView: View {
                         } label: {
                             Image(systemName: "list.bullet.rectangle")
                                 .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.borderless)
                         .help("Show Usages / Callers (\(IDEAShortcut.findUsages.displayKeyCombo))")
@@ -112,6 +119,7 @@ public struct EditorTabBarView: View {
                         } label: {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.borderless)
                         .help("Find in File (\(IDEAShortcut.findInFile.displayKeyCombo))")
@@ -121,31 +129,98 @@ public struct EditorTabBarView: View {
                         } label: {
                             Image(systemName: "arrow.up.and.down.text.horizontal")
                                 .font(.system(size: 11))
+                                .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.borderless)
                         .help("Go to Line/Column (\(IDEAShortcut.goToLine.displayKeyCombo))")
                     }
-                    .padding(.trailing, 10)
+
+                    themePickerMenu(palette: palette)
                 }
+                .padding(.trailing, 10)
             }
             .frame(height: 32)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(palette.chromeBackground)
 
             if let tab = viewModel.activeTab, tab.sourceOrigin.isDependency {
-                dependencyBanner(for: tab)
+                palette.border.frame(height: 1)
+                dependencyBanner(for: tab, palette: palette)
             }
         }
     }
 
-    private func dependencyBanner(for tab: DocumentTab) -> some View {
+    private func themePickerMenu(palette: ThemePalette) -> some View {
+        Menu {
+            Button {
+                viewModel.setThemePreference(.followSystem)
+            } label: {
+                if viewModel.themePreference == .followSystem {
+                    Label("Follow System", systemImage: "checkmark")
+                } else {
+                    Text("Follow System")
+                }
+            }
+
+            Divider()
+
+            Section("Dark Themes") {
+                ForEach(AppThemeID.darkThemes) { themeID in
+                    Button {
+                        viewModel.setThemePreference(.fixed(themeID))
+                    } label: {
+                        if viewModel.themePreference == .fixed(themeID) {
+                            Label(themeID.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(themeID.displayName)
+                        }
+                    }
+                }
+            }
+
+            Section("Light Themes") {
+                ForEach(AppThemeID.lightThemes) { themeID in
+                    Button {
+                        viewModel.setThemePreference(.fixed(themeID))
+                    } label: {
+                        if viewModel.themePreference == .fixed(themeID) {
+                            Label(themeID.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(themeID.displayName)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "paintpalette")
+                    .font(.system(size: 11))
+                Text(viewModel.resolvedThemeID.displayName)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.primaryText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(palette.elevatedBackground, in: RoundedRectangle(cornerRadius: 4))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(palette.border, lineWidth: 1)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Switch Editor & App Theme")
+    }
+
+    private func dependencyBanner(for tab: DocumentTab, palette: ThemePalette) -> some View {
         HStack(spacing: 8) {
             Image(systemName: tab.sourceOrigin.isDecompiled ? "doc.badge.gearshape" : "shippingbox")
                 .font(.system(size: 11))
-                .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : .blue)
+                .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : palette.accent)
 
             Text(tab.subtitle)
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -155,10 +230,10 @@ public struct EditorTabBarView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(
-                        (tab.sourceOrigin.isDecompiled ? Color.orange : Color.blue).opacity(0.16),
+                        (tab.sourceOrigin.isDecompiled ? Color.orange : palette.accent).opacity(0.16),
                         in: Capsule()
                     )
-                    .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : .blue)
+                    .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : palette.accent)
             }
 
             Spacer()
@@ -171,20 +246,21 @@ public struct EditorTabBarView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(palette.sidebarBackground)
     }
 
-    private func tabChip(for tab: DocumentTab) -> some View {
+    private func tabChip(for tab: DocumentTab, palette: ThemePalette) -> some View {
         let isActive = (tab.uri == viewModel.activeTabID)
         return HStack(spacing: 6) {
             if tab.sourceOrigin.isDependency {
                 Image(systemName: tab.sourceOrigin.isDecompiled ? "gearshape" : "shippingbox")
                     .font(.system(size: 10))
-                    .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : .blue)
+                    .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : palette.accent)
             }
 
             Text(tab.title)
                 .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? palette.primaryText : palette.secondaryText)
                 .lineLimit(1)
 
             Button {
@@ -192,7 +268,7 @@ public struct EditorTabBarView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
             .buttonStyle(.plain)
             .help("Close Tab (\(IDEAShortcut.closeTab.displayKeyCombo))")
@@ -201,11 +277,11 @@ public struct EditorTabBarView: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 5)
-                .fill(isActive ? Color.accentColor.opacity(0.16) : Color.clear)
+                .fill(isActive ? palette.editorBackground : Color.clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 5)
-                .stroke(isActive ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
+                .stroke(isActive ? palette.accent.opacity(0.6) : Color.clear, lineWidth: 1)
         )
         .contentShape(Rectangle())
         .onTapGesture {

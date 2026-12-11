@@ -66,6 +66,7 @@ public struct SymbolPopupState: Equatable, Sendable {
 public struct SymbolPopupView: View {
     @Binding var state: SymbolPopupState
     let containerSize: CGSize
+    let palette: ThemePalette
     let onSelect: (NavigationCandidateItem) -> Void
     let onDismiss: () -> Void
 
@@ -75,11 +76,13 @@ public struct SymbolPopupView: View {
     public init(
         state: Binding<SymbolPopupState>,
         containerSize: CGSize,
+        palette: ThemePalette = AppThemeRegistry.palette(for: .darcula),
         onSelect: @escaping (NavigationCandidateItem) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self._state = state
         self.containerSize = containerSize
+        self.palette = palette
         self.onSelect = onSelect
         self.onDismiss = onDismiss
     }
@@ -99,13 +102,13 @@ public struct SymbolPopupView: View {
 
             VStack(spacing: 0) {
                 headerBar(itemsCount: items.count)
-                Divider()
+                palette.border.frame(height: 1)
 
                 if items.isEmpty {
                     VStack(spacing: 6) {
                         Text("No matching results for current filter")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
@@ -124,6 +127,7 @@ public struct SymbolPopupView: View {
                             }
                             .padding(.vertical, 4)
                             .padding(.horizontal, 4)
+                            .animation(.easeOut(duration: 0.1), value: state.selectedIndex)
                         }
                         .frame(maxHeight: maxPopupHeight - 64)
                         .onChange(of: state.selectedIndex) { _, newIndex in
@@ -134,16 +138,16 @@ public struct SymbolPopupView: View {
                     }
                 }
 
-                Divider()
+                palette.border.frame(height: 1)
                 footerBar
             }
             .frame(width: min(popupWidth, max(320, containerSize.width - 16)))
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .background(palette.elevatedBackground.opacity(0.98), in: RoundedRectangle(cornerRadius: 8))
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
+            .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
             .offset(x: origin.x, y: origin.y)
         }
     }
@@ -152,17 +156,19 @@ public struct SymbolPopupView: View {
         HStack(spacing: 8) {
             Image(systemName: state.kind.iconName)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(palette.accent)
 
             Text("\(state.kind.titlePrefix) of \(state.symbolTitle)")
                 .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
 
             Text("\(itemsCount)")
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(palette.primaryText)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(.quaternary, in: Capsule())
+                .background(palette.windowBackground, in: Capsule())
 
             Spacer()
 
@@ -185,56 +191,58 @@ public struct SymbolPopupView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
             .buttonStyle(.plain)
             .help("Close (Esc)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .background(palette.chromeBackground)
     }
 
     private func rowView(item: NavigationCandidateItem, isSelected: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: item.isDependency ? "shippingbox" : "doc.text")
                 .font(.system(size: 11))
-                .foregroundStyle(item.isDependency ? .orange : .secondary)
+                .foregroundStyle(item.isDependency ? .orange : palette.secondaryText)
                 .frame(width: 14)
 
             Text(item.fileName)
                 .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
 
             Text(":\(item.lineNumber)")
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
                 .frame(minWidth: 34, alignment: .leading)
 
             if let hint = item.subtitleHint, !hint.isEmpty {
                 Text(hint)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(.quaternary, in: Capsule())
+                    .background(palette.windowBackground, in: Capsule())
                     .lineLimit(1)
             }
 
             if let kind = item.usageKind, kind != .usage {
                 Text(kind.badgeTitle)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(kind == .methodCall ? Color.accentColor : .orange)
+                    .foregroundStyle(kind == .methodCall ? palette.accent : .orange)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(
-                        (kind == .methodCall ? Color.accentColor : Color.orange).opacity(0.14),
+                        (kind == .methodCall ? palette.accent : Color.orange).opacity(0.16),
                         in: Capsule()
                     )
             }
 
             Text(item.codeSnippet)
                 .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(.primary.opacity(0.88))
+                .foregroundStyle(palette.primaryText.opacity(0.9))
                 .lineLimit(1)
                 .truncationMode(.tail)
 
@@ -244,7 +252,7 @@ public struct SymbolPopupView: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 5)
-                .fill(isSelected ? Color.accentColor.opacity(0.20) : Color.clear)
+                .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
         )
         .contentShape(Rectangle())
         .help(item.displayPath)
@@ -254,11 +262,12 @@ public struct SymbolPopupView: View {
         HStack(spacing: 12) {
             Text("↑↓ Select   ⏎ Open   Esc Close")
                 .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
             Spacer()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
+        .background(palette.chromeBackground)
     }
 
     private func clampedOrigin(popupHeight: CGFloat) -> CGPoint {

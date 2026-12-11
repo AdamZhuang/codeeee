@@ -9,68 +9,69 @@ public struct StatusBarView: View {
     }
 
     public var body: some View {
+        let palette = viewModel.activePalette
         HStack(spacing: 12) {
             if let tab = viewModel.activeTab {
                 Text(tab.subtitle)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.head)
             } else if let project = viewModel.project {
                 Text(project.rootURL.path)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.head)
             } else {
                 Text("Ready")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
 
             if let banner = viewModel.statusBannerMessage {
                 Text(banner)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.primaryText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .background(palette.accent.opacity(0.22), in: Capsule())
                     .lineLimit(1)
             }
 
             Spacer()
 
             if viewModel.project != nil {
-                jdtlsStatusView
+                jdtlsStatusView(palette: palette)
             }
 
             if let tab = viewModel.activeTab {
                 if let badge = tab.sourceOrigin.badgeLabel {
                     Text(badge)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : .blue)
+                        .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : palette.accent)
                 }
 
                 Label("Read-Only", systemImage: "lock.fill")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
 
                 Text(tab.language.uppercased())
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
 
                 Text("Ln \(tab.cursorLine), Col \(tab.cursorColumn)")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
         }
         .padding(.horizontal, 10)
         .frame(height: 24)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(palette.chromeBackground)
     }
 
     @ViewBuilder
-    private var jdtlsStatusView: some View {
+    private func jdtlsStatusView(palette: ThemePalette) -> some View {
         HStack(spacing: 5) {
             switch viewModel.jdtlsStatus {
             case .starting, .indexing:
@@ -78,7 +79,7 @@ public struct StatusBarView: View {
                     .controlSize(.mini)
                 Text(viewModel.jdtlsStatus.displayText)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
             case .ready:
                 Circle()
@@ -86,7 +87,7 @@ public struct StatusBarView: View {
                     .frame(width: 6, height: 6)
                 Text("JDT LS Ready")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             case .unavailable, .failed:
                 Circle()
                     .fill(.orange)

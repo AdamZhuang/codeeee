@@ -9,9 +9,10 @@ public struct FileTreeSidebarView: View {
     }
 
     public var body: some View {
+        let palette = viewModel.activePalette
         VStack(spacing: 0) {
-            headerBar
-            Divider()
+            headerBar(palette: palette)
+            palette.border.frame(height: 1)
 
             if let rootNode = viewModel.rootNode {
                 ScrollView {
@@ -20,6 +21,7 @@ public struct FileTreeSidebarView: View {
                             node: rootNode,
                             depth: 0,
                             selectedURL: viewModel.selectedTreeURL,
+                            palette: palette,
                             onSelectFile: { url in
                                 viewModel.openFile(url)
                             }
@@ -32,10 +34,10 @@ public struct FileTreeSidebarView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "folder.badge.questionmark")
                         .font(.system(size: 28))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                     Text("No Project Open")
                         .font(.headline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                     Button("Open Project…") {
                         viewModel.openProjectPanel()
                     }
@@ -46,26 +48,29 @@ public struct FileTreeSidebarView: View {
                 .padding()
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(palette.sidebarBackground)
     }
 
-    private var headerBar: some View {
+    private func headerBar(palette: ThemePalette) -> some View {
         HStack(spacing: 8) {
             if let project = viewModel.project {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.name)
                         .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
                     HStack(spacing: 4) {
                         Text(project.buildSystem.displayTitle)
                             .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.primaryText)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(.quaternary, in: Capsule())
+                            .background(palette.elevatedBackground, in: Capsule())
+                            .overlay(Capsule().stroke(palette.border, lineWidth: 0.75))
                         if !project.detectedMarkers.isEmpty {
                             Text(project.detectedMarkers.map(\.rawValue).joined(separator: ", "))
                                 .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.secondaryText)
                                 .lineLimit(1)
                         }
                     }
@@ -73,7 +78,7 @@ public struct FileTreeSidebarView: View {
             } else {
                 Text("Project")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
 
             Spacer()
@@ -84,6 +89,7 @@ public struct FileTreeSidebarView: View {
                 } label: {
                     Image(systemName: viewModel.showIgnoredDirectories ? "eye" : "eye.slash")
                         .font(.system(size: 11))
+                        .foregroundStyle(palette.secondaryText)
                 }
                 .buttonStyle(.plain)
                 .help(viewModel.showIgnoredDirectories
@@ -95,6 +101,7 @@ public struct FileTreeSidebarView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11))
+                        .foregroundStyle(palette.secondaryText)
                 }
                 .buttonStyle(.plain)
                 .help("Reload file tree")
@@ -109,6 +116,7 @@ private struct FileTreeRowView: View {
     @Bindable var node: FileTreeNode
     let depth: Int
     let selectedURL: URL?
+    let palette: ThemePalette
     let onSelectFile: (URL) -> Void
 
     private var isSelected: Bool {
@@ -121,7 +129,7 @@ private struct FileTreeRowView: View {
                 if node.isDirectory {
                     Image(systemName: node.isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                         .frame(width: 12, height: 12)
                 } else {
                     Spacer()
@@ -135,6 +143,7 @@ private struct FileTreeRowView: View {
 
                 Text(node.name)
                     .font(.system(size: 12))
+                    .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -145,7 +154,7 @@ private struct FileTreeRowView: View {
             .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 4)
-                    .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear)
+                    .fill(isSelected ? palette.accent.opacity(0.28) : Color.clear)
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -162,6 +171,7 @@ private struct FileTreeRowView: View {
                         node: child,
                         depth: depth + 1,
                         selectedURL: selectedURL,
+                        palette: palette,
                         onSelectFile: onSelectFile
                     )
                 }
@@ -194,7 +204,7 @@ private struct FileTreeRowView: View {
 
     private var iconColor: Color {
         if node.isDirectory {
-            return .accentColor
+            return palette.accent
         }
         let lower = node.name.lowercased()
         if lower.hasSuffix(".java") {
@@ -203,6 +213,6 @@ private struct FileTreeRowView: View {
         if lower == "pom.xml" || lower.hasSuffix(".gradle") || lower.hasSuffix(".gradle.kts") {
             return .teal
         }
-        return .secondary
+        return palette.secondaryText
     }
 }

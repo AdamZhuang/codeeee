@@ -72,8 +72,9 @@ public struct GlobalSearchModalView: View {
     }
 
     public var body: some View {
+        let palette = viewModel.activePalette
         ZStack {
-            Color.black.opacity(0.28)
+            Color.black.opacity(0.32)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -81,21 +82,21 @@ public struct GlobalSearchModalView: View {
                 }
 
             VStack(spacing: 0) {
-                tabHeader
-                Divider()
-                searchInputBar
-                Divider()
-                resultsArea
-                Divider()
-                footerBar
+                tabHeader(palette: palette)
+                palette.border.frame(height: 1)
+                searchInputBar(palette: palette)
+                palette.border.frame(height: 1)
+                resultsArea(palette: palette)
+                palette.border.frame(height: 1)
+                footerBar(palette: palette)
             }
             .frame(width: 720, height: 480)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .background(palette.elevatedBackground.opacity(0.98), in: RoundedRectangle(cornerRadius: 10))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.primary.opacity(0.16), lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+            .shadow(color: .black.opacity(0.36), radius: 22, y: 10)
             .padding(.top, 44)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
@@ -104,7 +105,7 @@ public struct GlobalSearchModalView: View {
         }
     }
 
-    private var tabHeader: some View {
+    private func tabHeader(palette: ThemePalette) -> some View {
         HStack(spacing: 6) {
             ForEach(GlobalSearchTab.allCases, id: \.self) { tab in
                 let isSelected = viewModel.globalSearch.activeTab == tab
@@ -114,15 +115,16 @@ public struct GlobalSearchModalView: View {
                     HStack(spacing: 5) {
                         Text(tab.rawValue)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
                         Text(tab.shortcutHint)
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondaryText)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
-                            .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .fill(isSelected ? palette.accent.opacity(0.22) : Color.clear)
                     )
                 }
                 .buttonStyle(.plain)
@@ -140,20 +142,21 @@ public struct GlobalSearchModalView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
             .buttonStyle(.plain)
             .help("Close (Esc)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .background(palette.chromeBackground)
     }
 
-    private var searchInputBar: some View {
+    private func searchInputBar(palette: ThemePalette) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
 
             TextField(
                 viewModel.globalSearch.activeTab.placeholder,
@@ -164,6 +167,7 @@ public struct GlobalSearchModalView: View {
             )
             .textFieldStyle(.plain)
             .font(.system(size: 14))
+            .foregroundStyle(palette.primaryText)
             .focused($isSearchFieldFocused)
             .onSubmit {
                 viewModel.activateSelectedGlobalSearchResult()
@@ -189,28 +193,28 @@ public struct GlobalSearchModalView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.55))
+        .background(palette.editorBackground)
     }
 
     @ViewBuilder
-    private var resultsArea: some View {
+    private func resultsArea(palette: ThemePalette) -> some View {
         switch viewModel.globalSearch.activeTab {
         case .findInFiles:
-            findInFilesList
+            findInFilesList(palette: palette)
         case .files:
-            fileMatchesList
+            fileMatchesList(palette: palette)
         case .symbols:
-            symbolMatchesList
+            symbolMatchesList(palette: palette)
         }
     }
 
-    private var findInFilesList: some View {
+    private func findInFilesList(palette: ThemePalette) -> some View {
         let flat = viewModel.globalSearch.flatTextMatches
         return Group {
             if viewModel.globalSearch.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                emptyPrompt("Type a keyword to search across workspace source files.")
+                emptyPrompt("Type a keyword to search across workspace source files.", palette: palette)
             } else if flat.isEmpty && !viewModel.globalSearch.isSearching {
-                emptyPrompt(viewModel.globalSearch.statusNote ?? "No matches found.")
+                emptyPrompt(viewModel.globalSearch.statusNote ?? "No matches found.", palette: palette)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -220,19 +224,21 @@ public struct GlobalSearchModalView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "doc.text")
                                         .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(palette.secondaryText)
                                     Text(group.fileName)
                                         .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(palette.primaryText)
                                     Text(group.relativePath)
                                         .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
                                         .truncationMode(.head)
                                     Spacer()
                                     Text("\(group.matches.count)")
                                         .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(palette.primaryText)
                                         .padding(.horizontal, 5)
-                                        .background(.quaternary, in: Capsule())
+                                        .background(palette.windowBackground, in: Capsule())
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.top, 8)
@@ -244,11 +250,12 @@ public struct GlobalSearchModalView: View {
                                     HStack(spacing: 8) {
                                         Text(":\(match.lineNumber)")
                                             .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(palette.secondaryText)
                                             .frame(width: 48, alignment: .trailing)
 
                                         Text(match.lineSnippet)
                                             .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(palette.primaryText)
                                             .lineLimit(1)
                                             .truncationMode(.tail)
 
@@ -258,7 +265,7 @@ public struct GlobalSearchModalView: View {
                                     .padding(.vertical, 4)
                                     .background(
                                         RoundedRectangle(cornerRadius: 5)
-                                            .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear)
+                                            .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
                                     )
                                     .contentShape(Rectangle())
                                     .id(idx)
@@ -270,6 +277,7 @@ public struct GlobalSearchModalView: View {
                         }
                         .padding(.horizontal, 6)
                         .padding(.bottom, 8)
+                        .animation(.easeOut(duration: 0.1), value: viewModel.globalSearch.selectedIndex)
                     }
                     .onChange(of: viewModel.globalSearch.selectedIndex) { _, newIndex in
                         withAnimation(.easeOut(duration: 0.08)) {
@@ -279,15 +287,17 @@ public struct GlobalSearchModalView: View {
                 }
             }
         }
+        .background(palette.elevatedBackground)
     }
 
-    private var fileMatchesList: some View {
+    private func fileMatchesList(palette: ThemePalette) -> some View {
         let matches = viewModel.globalSearch.fileMatches
         return Group {
             if matches.isEmpty {
-                emptyPrompt(viewModel.project == nil
-                    ? "Open a Java project first."
-                    : "No matching files found.")
+                emptyPrompt(
+                    viewModel.project == nil ? "Open a Java project first." : "No matching files found.",
+                    palette: palette
+                )
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -297,15 +307,16 @@ public struct GlobalSearchModalView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: match.entry.fileName.hasSuffix(".java") ? "cup.and.saucer.fill" : "doc.text")
                                         .font(.system(size: 12))
-                                        .foregroundStyle(match.entry.fileName.hasSuffix(".java") ? .orange : .secondary)
+                                        .foregroundStyle(match.entry.fileName.hasSuffix(".java") ? .orange : palette.secondaryText)
                                         .frame(width: 16)
 
                                     Text(match.entry.fileName)
                                         .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(palette.primaryText)
 
                                     Text(match.entry.relativePath)
                                         .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
                                         .truncationMode(.head)
 
@@ -315,7 +326,7 @@ public struct GlobalSearchModalView: View {
                                 .padding(.vertical, 6)
                                 .background(
                                     RoundedRectangle(cornerRadius: 5)
-                                        .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear)
+                                        .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
                                 )
                                 .contentShape(Rectangle())
                                 .id(index)
@@ -325,6 +336,7 @@ public struct GlobalSearchModalView: View {
                             }
                         }
                         .padding(6)
+                        .animation(.easeOut(duration: 0.1), value: viewModel.globalSearch.selectedIndex)
                     }
                     .onChange(of: viewModel.globalSearch.selectedIndex) { _, newIndex in
                         withAnimation(.easeOut(duration: 0.08)) {
@@ -334,15 +346,16 @@ public struct GlobalSearchModalView: View {
                 }
             }
         }
+        .background(palette.elevatedBackground)
     }
 
-    private var symbolMatchesList: some View {
+    private func symbolMatchesList(palette: ThemePalette) -> some View {
         let symbols = viewModel.globalSearch.symbolMatches
         return Group {
             if viewModel.globalSearch.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                emptyPrompt("Type a class or method name to search workspace & dependency JAR symbols.")
+                emptyPrompt("Type a class or method name to search workspace & dependency JAR symbols.", palette: palette)
             } else if symbols.isEmpty && !viewModel.globalSearch.isSearching {
-                emptyPrompt(viewModel.globalSearch.statusNote ?? "No matching symbols found.")
+                emptyPrompt(viewModel.globalSearch.statusNote ?? "No matching symbols found.", palette: palette)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -355,19 +368,20 @@ public struct GlobalSearchModalView: View {
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(
-                                            (symbol.isDependency ? Color.orange : Color.accentColor).opacity(0.16),
+                                            (symbol.isDependency ? Color.orange : palette.accent).opacity(0.18),
                                             in: Capsule()
                                         )
-                                        .foregroundStyle(symbol.isDependency ? .orange : Color.accentColor)
+                                        .foregroundStyle(symbol.isDependency ? .orange : palette.accent)
 
                                     Text(symbol.name)
                                         .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(palette.primaryText)
                                         .lineLimit(1)
 
                                     if let container = symbol.containerName, !container.isEmpty {
                                         Text(container)
                                             .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(palette.secondaryText)
                                             .lineLimit(1)
                                     }
 
@@ -375,7 +389,7 @@ public struct GlobalSearchModalView: View {
 
                                     Text(symbol.displayPath)
                                         .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(palette.secondaryText)
                                         .lineLimit(1)
                                         .truncationMode(.head)
                                 }
@@ -383,7 +397,7 @@ public struct GlobalSearchModalView: View {
                                 .padding(.vertical, 6)
                                 .background(
                                     RoundedRectangle(cornerRadius: 5)
-                                        .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear)
+                                        .fill(isSelected ? palette.accent.opacity(0.24) : Color.clear)
                                 )
                                 .contentShape(Rectangle())
                                 .id(index)
@@ -393,6 +407,7 @@ public struct GlobalSearchModalView: View {
                             }
                         }
                         .padding(6)
+                        .animation(.easeOut(duration: 0.1), value: viewModel.globalSearch.selectedIndex)
                     }
                     .onChange(of: viewModel.globalSearch.selectedIndex) { _, newIndex in
                         withAnimation(.easeOut(duration: 0.08)) {
@@ -402,24 +417,26 @@ public struct GlobalSearchModalView: View {
                 }
             }
         }
+        .background(palette.elevatedBackground)
     }
 
-    private func emptyPrompt(_ text: String) -> some View {
+    private func emptyPrompt(_ text: String, palette: ThemePalette) -> some View {
         VStack(spacing: 8) {
             Text(text)
                 .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
+        .background(palette.elevatedBackground)
     }
 
-    private var footerBar: some View {
+    private func footerBar(palette: ThemePalette) -> some View {
         HStack(spacing: 12) {
             Text("↑↓ Navigate   ⏎ Open   Esc Close")
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
 
             Spacer()
 
@@ -428,18 +445,19 @@ public struct GlobalSearchModalView: View {
                 let suffix = viewModel.globalSearch.textTruncated ? "+" : ""
                 Text("\(viewModel.globalSearch.textTotalCount)\(suffix) matches (\(engine))")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             } else if viewModel.globalSearch.activeTab == .files {
                 Text("\(viewModel.indexedFileCount) indexed files")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             } else if let note = viewModel.globalSearch.statusNote {
                 Text(note)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .background(palette.chromeBackground)
     }
 }

@@ -12,7 +12,7 @@ public final class MonacoEditorController {
 
     fileprivate weak var webView: WKWebView?
     private var pendingCommands: [EditorBridgeCommand] = []
-    private var lastIsDark: Bool?
+    private var lastAppliedThemeID: String?
     public var onEvent: ((EditorBridgeEvent) -> Void)?
 
     public init() {}
@@ -37,10 +37,14 @@ public final class MonacoEditorController {
         send(.findPrevious)
     }
 
-    public func setTheme(isDark: Bool) {
-        guard lastIsDark != isDark else { return }
-        lastIsDark = isDark
-        send(.setTheme(isDark: isDark))
+    public func setTheme(_ definition: MonacoThemeDefinition) {
+        guard lastAppliedThemeID != definition.id else { return }
+        lastAppliedThemeID = definition.id
+        send(.setTheme(definition))
+    }
+
+    public func pulseClick(line: Int, column: Int) {
+        send(.pulseClick(line: line, column: column))
     }
 
     public func clearDocument() {
@@ -87,6 +91,11 @@ public final class MonacoEditorController {
                 pendingCommands.removeAll {
                     if case .openDocument = $0 { return true }
                     if case .clearDocument = $0 { return true }
+                    return false
+                }
+            } else if case .setTheme = command {
+                pendingCommands.removeAll {
+                    if case .setTheme = $0 { return true }
                     return false
                 }
             }
@@ -136,11 +145,11 @@ public final class MonacoEditorController {
 
 public struct MonacoWebView: NSViewRepresentable {
     public let controller: MonacoEditorController
-    public let isDarkMode: Bool
+    public let themeDefinition: MonacoThemeDefinition
 
-    public init(controller: MonacoEditorController, isDarkMode: Bool) {
+    public init(controller: MonacoEditorController, themeDefinition: MonacoThemeDefinition) {
         self.controller = controller
-        self.isDarkMode = isDarkMode
+        self.themeDefinition = themeDefinition
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -171,7 +180,7 @@ public struct MonacoWebView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: WKWebView, context: Context) {
         controller.webView = nsView
-        controller.setTheme(isDark: isDarkMode)
+        controller.setTheme(themeDefinition)
     }
 
     public static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {

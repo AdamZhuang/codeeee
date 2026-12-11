@@ -6,6 +6,18 @@ public enum MonacoBundleLocator {
     /// Resolves the bundled offline `Monaco` directory across SwiftPM (`swift run`),
     /// `xcodebuild`, and packaged `.app` bundles.
     public static func monacoRootDirectory() -> URL? {
+        if let mainResources = Bundle.main.resourceURL {
+            let directInResources = mainResources.appendingPathComponent("Monaco", isDirectory: true)
+            if FileManager.default.fileExists(atPath: directInResources.path) {
+                return directInResources
+            }
+            let bundledInResources = mainResources
+                .appendingPathComponent("CodeViewer_CodeViewerApp.bundle", isDirectory: true)
+                .appendingPathComponent("Monaco", isDirectory: true)
+            if FileManager.default.fileExists(atPath: bundledInResources.path) {
+                return bundledInResources
+            }
+        }
         if let url = Bundle.module.url(forResource: "Monaco", withExtension: nil) {
             return url
         }

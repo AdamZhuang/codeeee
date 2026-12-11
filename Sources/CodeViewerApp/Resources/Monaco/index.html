@@ -21,14 +21,61 @@
       height: 100vh;
     }
 
+    #editor-container.cv-cmd-hover .view-lines,
+    #editor-container.cv-cmd-hover .view-line,
+    #editor-container.cv-cmd-hover .view-line span {
+      cursor: pointer !important;
+    }
+
+    .cv-cmd-hover-token {
+      text-decoration: underline;
+      text-decoration-thickness: 1.5px;
+      text-underline-offset: 2px;
+      background-color: rgba(75, 139, 245, 0.16);
+      border-radius: 2px;
+      transition: background-color 140ms ease, text-decoration-color 140ms ease;
+    }
+
+    .monaco-editor.vs-dark .cv-cmd-hover-token {
+      background-color: rgba(88, 166, 255, 0.20);
+    }
+
+    @keyframes cv-click-pulse {
+      0% {
+        background-color: rgba(88, 166, 255, 0.42);
+      }
+      100% {
+        background-color: rgba(88, 166, 255, 0.0);
+      }
+    }
+
+    .cv-cmd-click-pulse {
+      border-radius: 3px;
+      animation: cv-click-pulse 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes cv-landing-flash {
+      0% {
+        background-color: rgba(245, 158, 11, 0.28);
+        border-left-color: rgba(245, 158, 11, 0.95);
+      }
+      35% {
+        background-color: rgba(245, 158, 11, 0.20);
+        border-left-color: rgba(245, 158, 11, 0.75);
+      }
+      100% {
+        background-color: rgba(245, 158, 11, 0.0);
+        border-left-color: rgba(245, 158, 11, 0.0);
+      }
+    }
+
     .cv-highlighted-line {
-      background-color: rgba(255, 213, 79, 0.22);
-      border-left: 3px solid #f59e0b;
+      border-left: 3px solid rgba(245, 158, 11, 0.85);
+      animation: cv-landing-flash 1.4s ease-out forwards;
     }
 
     .monaco-editor.vs-dark .cv-highlighted-line {
-      background-color: rgba(255, 213, 79, 0.16);
-      border-left: 3px solid #fbbf24;
+      border-left: 3px solid rgba(251, 191, 36, 0.85);
     }
   </style>
 </head>
@@ -58,12 +105,21 @@
         }
       });
 
+      const containerEl = document.getElementById("editor-container");
       let editor = null;
       let currentUri = "";
       let highlightCollection = null;
+      let hoverCollection = null;
+      let pulseCollection = null;
       let highlightTimer = null;
+      let pulseTimer = null;
       let suppressPositionEvents = false;
       let scrollRafId = null;
+
+      let isMetaDown = false;
+      let lastPointerPosition = null;
+      let lastHoverKey = null;
+      const definedThemes = new Set();
 
       function getAnchorCoordinates(position) {
         if (!editor || !position) {
@@ -81,12 +137,16 @@
         };
       }
 
-      function getWordAt(position) {
+      function getWordInfo(position) {
         if (!editor || !position) return null;
         const model = editor.getModel();
         if (!model) return null;
-        const wordInfo = model.getWordAtPosition(position);
-        return wordInfo ? wordInfo.word : null;
+        return model.getWordAtPosition(position);
+      }
+
+      function getWordAt(position) {
+        const info = getWordInfo(position);
+        return info ? info.word : null;
       }
 
       function clearHighlight() {
@@ -121,7 +181,94 @@
           if (highlightCollection) {
             highlightCollection.clear();
           }
-        }, 1600);
+        }, 1450);
+      }
+
+      function pulseTokenAt(position) {
+        if (!editor || !pulseCollection || !position) return;
+        if (pulseTimer) {
+          clearTimeout(pulseTimer);
+          pulseTimer = null;
+        }
+        const word = getWordInfo(position);
+        const range = word
+          ? new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
+          : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column + 1);
+
+        pulseCollection.set([
+          {
+            range,
+            options: {
+              inlineClassName: "cv-cmd-click-pulse"
+            }
+          }
+        ]);
+        pulseTimer = setTimeout(() => {
+          if (pulseCollection) {
+            pulseCollection.clear();
+          }
+        }, 340);
+      }
+
+      function clearCmdHover() {
+        containerEl.classList.remove("cv-cmd-hover");
+        if (hoverCollection) {
+          hoverCollection.clear();
+        }
+        if (lastHoverKey !== null) {
+          lastHoverKey = null;
+          if (currentUri) {
+            postToSwift("cmdHoverChanged", { uri: currentUri, active: false });
+          }
+        }
+      }
+
+      function updateCmdHover(position) {
+        if (!editor || !hoverCollection || !isMetaDown || !currentUri || !position) {
+          clearCmdHover();
+          return;
+        }
+        const word = getWordInfo(position);
+        if (!word) {
+          clearCmdHover();
+          return;
+        }
+        const hoverKey = `${currentUri}#${position.lineNumber}:${word.startColumn}-${word.endColumn}`;
+        containerEl.classList.add("cv-cmd-hover");
+        if (hoverKey === lastHoverKey) return;
+
+        lastHoverKey = hoverKey;
+        hoverCollection.set([
+          {
+            range: new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn),
+            options: {
+              inlineClassName: "cv-cmd-hover-token"
+            }
+          }
+        ]);
+        postToSwift("cmdHoverChanged", {
+          uri: currentUri,
+          active: true,
+          line: position.lineNumber,
+          column: position.column,
+          wordAtPosition: word.word
+        });
+      }
+
+      function applyThemeDefinition(payload) {
+        if (typeof monaco === "undefined" || !payload) return;
+        if (payload.id && Array.isArray(payload.rules) && payload.colors) {
+          monaco.editor.defineTheme(payload.id, {
+            base: payload.base || "vs-dark",
+            inherit: payload.inherit !== false,
+            rules: payload.rules,
+            colors: payload.colors
+          });
+          definedThemes.add(payload.id);
+          monaco.editor.setTheme(payload.id);
+        } else if (payload.theme) {
+          monaco.editor.setTheme(payload.theme);
+        }
       }
 
       function openDocument(payload) {
@@ -129,6 +276,7 @@
         suppressPositionEvents = true;
         try {
           clearHighlight();
+          clearCmdHover();
           const uriString = payload.uri || "inmemory://model/untitled";
           currentUri = uriString;
 
@@ -204,6 +352,7 @@
       function clearDocument() {
         if (!editor) return;
         clearHighlight();
+        clearCmdHover();
         currentUri = "";
         editor.setModel(null);
       }
@@ -239,8 +388,11 @@
               }
               break;
             case "setTheme":
-              if (typeof monaco !== "undefined") {
-                monaco.editor.setTheme(payload.theme || "vs");
+              applyThemeDefinition(payload);
+              break;
+            case "pulseClick":
+              if (editor && payload.line && payload.column) {
+                pulseTokenAt({ lineNumber: payload.line, column: payload.column });
               }
               break;
             case "clearDocument":
@@ -253,10 +405,35 @@
         }
       };
 
+      window.addEventListener("keydown", function (e) {
+        const nextMeta = !!(e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey);
+        if (nextMeta !== isMetaDown) {
+          isMetaDown = nextMeta;
+          if (isMetaDown && lastPointerPosition) {
+            updateCmdHover(lastPointerPosition);
+          } else if (!isMetaDown) {
+            clearCmdHover();
+          }
+        }
+      });
+
+      window.addEventListener("keyup", function (e) {
+        if (!e.metaKey || e.key === "Meta") {
+          isMetaDown = false;
+          clearCmdHover();
+        }
+      });
+
+      window.addEventListener("blur", function () {
+        isMetaDown = false;
+        lastPointerPosition = null;
+        clearCmdHover();
+      });
+
       require(["vs/editor/editor.main"], function () {
         const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
 
-        editor = monaco.editor.create(document.getElementById("editor-container"), {
+        editor = monaco.editor.create(containerEl, {
           value: "",
           language: "java",
           theme: prefersDark ? "vs-dark" : "vs",
@@ -281,6 +458,8 @@
         });
 
         highlightCollection = editor.createDecorationsCollection([]);
+        hoverCollection = editor.createDecorationsCollection([]);
+        pulseCollection = editor.createDecorationsCollection([]);
 
         editor.onDidChangeCursorPosition(function (e) {
           if (suppressPositionEvents || !currentUri) return;
@@ -295,12 +474,36 @@
           });
         });
 
+        editor.onMouseMove(function (e) {
+          const nextMeta = !!(e.event.metaKey && !e.event.altKey && !e.event.ctrlKey && !e.event.shiftKey);
+          isMetaDown = nextMeta;
+          if (e.target && e.target.position) {
+            lastPointerPosition = e.target.position;
+          } else {
+            lastPointerPosition = null;
+          }
+          if (isMetaDown && lastPointerPosition) {
+            updateCmdHover(lastPointerPosition);
+          } else {
+            clearCmdHover();
+          }
+        });
+
+        editor.onMouseLeave(function () {
+          lastPointerPosition = null;
+          clearCmdHover();
+        });
+
         let mouseDownPoint = null;
+        let mouseDownMeta = false;
+        let mouseDownAlt = false;
         editor.onMouseDown(function (e) {
           mouseDownPoint = {
             x: e.event.posx,
             y: e.event.posy
           };
+          mouseDownMeta = !!e.event.metaKey;
+          mouseDownAlt = !!e.event.altKey;
         });
 
         editor.onMouseUp(function (e) {
@@ -313,7 +516,14 @@
             }
           }
           const pos = e.target.position;
+          const effectiveMeta = !!(e.event.metaKey || mouseDownMeta);
+          const effectiveAlt = !!(e.event.altKey || mouseDownAlt);
           const coords = getAnchorCoordinates(pos);
+
+          if (effectiveMeta || effectiveAlt) {
+            pulseTokenAt(pos);
+          }
+
           postToSwift("clicked", {
             uri: currentUri,
             line: pos.lineNumber,
@@ -321,8 +531,8 @@
             pixelX: coords.pixelX,
             pixelY: coords.pixelY,
             lineHeight: coords.lineHeight,
-            metaKey: !!e.event.metaKey,
-            altKey: !!e.event.altKey,
+            metaKey: effectiveMeta,
+            altKey: effectiveAlt,
             shiftKey: !!e.event.shiftKey,
             ctrlKey: !!e.event.ctrlKey,
             wordAtPosition: getWordAt(pos)

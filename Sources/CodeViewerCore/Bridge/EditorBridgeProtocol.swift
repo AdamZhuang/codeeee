@@ -56,7 +56,8 @@ public enum EditorBridgeCommand: Equatable, Sendable {
     case triggerFind
     case findNext
     case findPrevious
-    case setTheme(isDark: Bool)
+    case setTheme(MonacoThemeDefinition)
+    case pulseClick(line: Int, column: Int)
     case clearDocument
     case focus
 
@@ -66,8 +67,9 @@ public enum EditorBridgeCommand: Equatable, Sendable {
     }
 
     private struct EmptyPayload: Encodable {}
-    private struct ThemePayload: Encodable {
-        let theme: String
+    private struct PulsePayload: Encodable {
+        let line: Int
+        let column: Int
     }
 
     public func javaScriptInvocation() throws -> String {
@@ -85,10 +87,10 @@ public enum EditorBridgeCommand: Equatable, Sendable {
             data = try encoder.encode(Envelope(command: "findNext", payload: EmptyPayload()))
         case .findPrevious:
             data = try encoder.encode(Envelope(command: "findPrevious", payload: EmptyPayload()))
-        case .setTheme(let isDark):
-            data = try encoder.encode(
-                Envelope(command: "setTheme", payload: ThemePayload(theme: isDark ? "vs-dark" : "vs"))
-            )
+        case .setTheme(let definition):
+            data = try encoder.encode(Envelope(command: "setTheme", payload: definition))
+        case .pulseClick(let line, let column):
+            data = try encoder.encode(Envelope(command: "pulseClick", payload: PulsePayload(line: line, column: column)))
         case .clearDocument:
             data = try encoder.encode(Envelope(command: "clearDocument", payload: EmptyPayload()))
         case .focus:
@@ -208,10 +210,33 @@ public struct EditorShortcutActionEvent: Codable, Equatable, Sendable {
     }
 }
 
+public struct EditorHoverEvent: Codable, Equatable, Sendable {
+    public let uri: String
+    public let active: Bool
+    public let line: Int?
+    public let column: Int?
+    public let wordAtPosition: String?
+
+    public init(
+        uri: String,
+        active: Bool,
+        line: Int? = nil,
+        column: Int? = nil,
+        wordAtPosition: String? = nil
+    ) {
+        self.uri = uri
+        self.active = active
+        self.line = line
+        self.column = column
+        self.wordAtPosition = wordAtPosition
+    }
+}
+
 public enum EditorBridgeEvent: Equatable, Sendable {
     case ready
     case cursorChanged(EditorCursorEvent)
     case clicked(EditorClickEvent)
+    case cmdHoverChanged(EditorHoverEvent)
     case scrollChanged(EditorScrollEvent)
     case shortcutAction(EditorShortcutActionEvent)
     case error(String)
@@ -263,6 +288,9 @@ public enum EditorBridgeEventParser {
         case "clicked":
             let envelope = try decoder.decode(RawEnvelope<EditorClickEvent>.self, from: jsonData)
             return .clicked(envelope.payload)
+        case "cmdHoverChanged":
+            let envelope = try decoder.decode(RawEnvelope<EditorHoverEvent>.self, from: jsonData)
+            return .cmdHoverChanged(envelope.payload)
         case "scrollChanged":
             let envelope = try decoder.decode(RawEnvelope<EditorScrollEvent>.self, from: jsonData)
             return .scrollChanged(envelope.payload)

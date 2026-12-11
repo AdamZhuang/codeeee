@@ -4,15 +4,18 @@ import SwiftUI
 public struct EmptyProjectView: View {
     let hasProject: Bool
     let projectName: String?
+    let palette: ThemePalette
     let onOpenProject: () -> Void
 
     public init(
         hasProject: Bool,
         projectName: String?,
+        palette: ThemePalette = AppThemeRegistry.palette(for: .darcula),
         onOpenProject: @escaping () -> Void
     ) {
         self.hasProject = hasProject
         self.projectName = projectName
+        self.palette = palette
         self.onOpenProject = onOpenProject
     }
 
@@ -25,15 +28,17 @@ public struct EmptyProjectView: View {
             if hasProject {
                 Text(projectName ?? "Java Project")
                     .font(.title2.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
                 Text("Select a source file from the left tree to inspect it in read-only Monaco.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             } else {
                 Text("Java Code Viewer")
                     .font(.title2.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
                 Text("Open a local Maven or Gradle Java project to browse source files.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
 
                 Button("Open Project… (⌘O)") {
                     onOpenProject()
@@ -44,29 +49,39 @@ public struct EmptyProjectView: View {
             VStack(alignment: .leading, spacing: 6) {
                 shortcutRow("Open Project", IDEAShortcut.openProject.displayKeyCombo)
                 shortcutRow("Find in Current File", IDEAShortcut.findInFile.displayKeyCombo)
+                shortcutRow("Find in Files / Search Files", "\(IDEAShortcut.globalSearch.displayKeyCombo)  \(IDEAShortcut.searchFiles.displayKeyCombo)")
                 shortcutRow("Back / Forward", "\(IDEAShortcut.navigateBack.displayKeyCombo)  \(IDEAShortcut.navigateForward.displayKeyCombo)")
-                shortcutRow("Go to Line / Column", IDEAShortcut.goToLine.displayKeyCombo)
-                shortcutRow("Global Search (Phase 5)", IDEAShortcut.globalSearch.displayKeyCombo)
+                shortcutRow("Go to Declaration / Usages", "\(IDEAShortcut.goToDeclaration.displayKeyCombo)  \(IDEAShortcut.findUsages.displayKeyCombo)")
+                shortcutRow("Implementations / Super", "\(IDEAShortcut.goToImplementation.displayKeyCombo)  \(IDEAShortcut.goToSuperMethod.displayKeyCombo)")
             }
             .padding(14)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            .background(palette.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(palette.border, lineWidth: 1)
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(palette.editorBackground)
     }
 
     private func shortcutRow(_ label: String, _ shortcut: String) -> some View {
         HStack {
             Text(label)
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
             Spacer(minLength: 24)
             Text(shortcut)
                 .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(palette.primaryText)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(.background, in: RoundedRectangle(cornerRadius: 4))
+                .background(palette.windowBackground, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(palette.border, lineWidth: 0.75)
+                )
         }
-        .frame(width: 280)
+        .frame(width: 320)
     }
 }

@@ -23,6 +23,7 @@ struct CodeViewerApp: App {
         WindowGroup {
             ContentView(viewModel: viewModel)
                 .frame(minWidth: 920, minHeight: 620)
+                .preferredColorScheme(viewModel.preferredColorScheme)
                 .onAppear {
                     openInitialCLIProjectIfProvided()
                 }
@@ -124,6 +125,54 @@ struct CodeViewerApp: App {
                 }
                 .keyboardShortcut(KeyEquivalent("\u{F70A}"), modifiers: [.command, .option]) // Option + Cmd + F7
                 .disabled(viewModel.activeTab == nil)
+            }
+
+            CommandMenu("View") {
+                Menu("Theme") {
+                    themeMenuButton(
+                        title: "Follow System",
+                        isSelected: viewModel.themePreference == .followSystem
+                    ) {
+                        viewModel.setThemePreference(.followSystem)
+                    }
+
+                    Divider()
+
+                    ForEach(AppThemeID.darkThemes) { themeID in
+                        themeMenuButton(
+                            title: themeID.displayName,
+                            isSelected: viewModel.themePreference == .fixed(themeID)
+                        ) {
+                            viewModel.setThemePreference(.fixed(themeID))
+                        }
+                    }
+
+                    Divider()
+
+                    ForEach(AppThemeID.lightThemes) { themeID in
+                        themeMenuButton(
+                            title: themeID.displayName,
+                            isSelected: viewModel.themePreference == .fixed(themeID)
+                        ) {
+                            viewModel.setThemePreference(.fixed(themeID))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func themeMenuButton(
+        title: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            if isSelected {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
             }
         }
     }
