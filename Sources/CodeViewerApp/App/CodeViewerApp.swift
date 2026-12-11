@@ -166,7 +166,19 @@ struct CodeViewerApp: App {
 
                 Divider()
 
+                Menu("Sidebar View") {
+                    ForEach(SidebarViewMode.allCases) { mode in
+                        themeMenuButton(
+                            title: mode.displayTitle,
+                            isSelected: viewModel.sidebarViewMode == mode
+                        ) {
+                            viewModel.sidebarViewMode = mode
+                        }
+                    }
+                }
+
                 Toggle("Compact Middle Packages", isOn: $viewModel.compactMiddlePackages)
+                    .disabled(viewModel.sidebarViewMode == .files)
             }
         }
     }

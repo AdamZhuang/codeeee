@@ -246,4 +246,145 @@ final class FileTreeLoaderTests: XCTestCase {
         let restoredFile = uncompactedRoot.revealNode(for: targetFile)
         XCTAssertEqual(restoredFile?.url, targetFile.standardizedFileURL)
     }
+
+    func testSidebarViewModeDefaultsToProjectAndPersists() throws {
+        let suiteName = "SidebarViewMode-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SidebarViewModeStore(key: "test.sidebarViewMode")
+        XCTAssertEqual(store.load(from: defaults), .project)
+
+        store.save(.files, to: defaults)
+        XCTAssertEqual(store.load(from: defaults), .files)
+
+        store.save(.project, to: defaults)
+        XCTAssertEqual(store.load(from: defaults), .project)
+    }
+
+    func testProjectTreeFilterPolicyAdaptsToJavaNodeGoAndMixedProjectsAndKeepsConfigDotfiles() throws {
+        // 1. Java-only project (.java / pom.xml)
+        let javaRoot = tempRoot.appendingPathComponent("java-proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: javaRoot, withIntermediateDirectories: true)
+        for dir in [".git", "target", "build", ".gradle", ".settings", ".idea", ".vscode", ".claude", ".mvn", ".github", "src"] {
+            try FileManager.default.createDirectory(
+                at: javaRoot.appendingPathComponent(dir, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        for file in [".DS_Store", ".classpath", ".project", ".factorypath", ".gitignore", "pom.xml", "App.class"] {
+            FileManager.default.createFile(atPath: javaRoot.appendingPathComponent(file).path, contents: Data())
+        }
+
+        let javaFilter = ProjectTreeFilterPolicy.filter(for: .project, at: javaRoot)
+        let javaEntries = try FileTreeLoader(filter: javaFilter).loadChildren(of: javaRoot)
+        let javaNames = Set(javaEntries.map(\.name))
+        XCTAssertEqual(javaNames, Set([".idea", ".vscode", ".claude", ".mvn", ".github", ".gitignore", "src", "pom.xml"]))
+
+        // 2. Node-only project (package.json)
+        let nodeRoot = tempRoot.appendingPathComponent("node-proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: nodeRoot, withIntermediateDirectories: true)
+        for dir in [".git", "node_modules", "dist", ".next", ".nuxt", ".vscode", ".github", "src"] {
+            try FileManager.default.createDirectory(
+                at: nodeRoot.appendingPathComponent(dir, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        for file in [".DS_Store", ".gitignore", "package.json"] {
+            FileManager.default.createFile(atPath: nodeRoot.appendingPathComponent(file).path, contents: Data())
+        }
+
+        let nodeFilter = ProjectTreeFilterPolicy.filter(for: .project, at: nodeRoot)
+        let nodeEntries = try FileTreeLoader(filter: nodeFilter).loadChildren(of: nodeRoot)
+        XCTAssertEqual(Set(nodeEntries.map(\.name)), Set([".vscode", ".github", ".gitignore", "src", "package.json"]))
+
+        // 3. Go-only project (go.mod)
+        let goRoot = tempRoot.appendingPathComponent("go-proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: goRoot, withIntermediateDirectories: true)
+        for dir in [".git", "vendor", ".vscode", ".claude", "cmd"] {
+            try FileManager.default.createDirectory(
+                at: goRoot.appendingPathComponent(dir, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        for file in [".DS_Store", ".gitignore", "go.mod"] {
+            FileManager.default.createFile(atPath: goRoot.appendingPathComponent(file).path, contents: Data())
+        }
+
+        let goFilter = ProjectTreeFilterPolicy.filter(for: .project, at: goRoot)
+        let goEntries = try FileTreeLoader(filter: goFilter).loadChildren(of: goRoot)
+        XCTAssertEqual(Set(goEntries.map(\.name)), Set([".vscode", ".claude", ".gitignore", "cmd", "go.mod"]))
+
+        // 4. Mixed Java + Node + Go project hides union of all ecosystem outputs while keeping dotfiles
+        let mixedRoot = tempRoot.appendingPathComponent("mixed-proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: mixedRoot, withIntermediateDirectories: true)
+        for dir in [".git", "target", "build", ".gradle", ".settings", "node_modules", "dist", ".next", ".nuxt", "vendor", ".idea", ".vscode", ".claude", "src"] {
+            try FileManager.default.createDirectory(
+                at: mixedRoot.appendingPathComponent(dir, isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+        for file in [".DS_Store", ".classpath", ".project", ".factorypath", ".gitignore", "pom.xml", "package.json", "go.mod", "Main.class"] {
+            FileManager.default.createFile(atPath: mixedRoot.appendingPathComponent(file).path, contents: Data())
+        }
+
+        let mixedFilter = ProjectTreeFilterPolicy.filter(for: .project, at: mixedRoot)
+        let mixedEntries = try FileTreeLoader(filter: mixedFilter).loadChildren(of: mixedRoot)
+        XCTAssertEqual(
+            Set(mixedEntries.map(\.name)),
+            Set([".idea", ".vscode", ".claude", ".gitignore", "src", "pom.xml", "package.json", "go.mod"])
+        )
+
+        // 5. Plain Java folder (detected via .java source file without pom.xml/gradle)
+        let plainJavaRoot = tempRoot.appendingPathComponent("plain-java", isDirectory: true)
+        try FileManager.default.createDirectory(at: plainJavaRoot.appendingPathComponent("src"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: plainJavaRoot.appendingPathComponent("build"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: plainJavaRoot.appendingPathComponent(".vscode"), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: plainJavaRoot.appendingPathComponent("src/Main.java").path, contents: Data())
+        FileManager.default.createFile(atPath: plainJavaRoot.appendingPathComponent("Main.class").path, contents: Data())
+        let plainJavaEntries = try FileTreeLoader(
+            filter: ProjectTreeFilterPolicy.filter(for: .project, at: plainJavaRoot)
+        ).loadChildren(of: plainJavaRoot)
+        XCTAssertEqual(Set(plainJavaEntries.map(\.name)), Set([".vscode", "src"]))
+    }
+
+    @MainActor
+    func testFilesViewShowsAllDiskDirectoriesAndFilesUncompactedExceptDSStore() throws {
+        let pkgDir = tempRoot.appendingPathComponent("src/main/java/org/example/app", isDirectory: true)
+        try FileManager.default.createDirectory(at: pkgDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tempRoot.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tempRoot.appendingPathComponent("target"), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent(".DS_Store").path, contents: Data())
+        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent("pom.xml").path, contents: Data())
+        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent("Boot.class").path, contents: Data())
+        FileManager.default.createFile(atPath: pkgDir.appendingPathComponent("Main.java").path, contents: Data())
+
+        // Project view: hides .git / target / *.class and compacts src/main/java -> org.example.app
+        let projectRoot = FileTreeNode(
+            rootURL: tempRoot,
+            filter: ProjectTreeFilterPolicy.filter(for: .project, at: tempRoot),
+            compactMiddlePackages: true
+        )
+        projectRoot.expand()
+        XCTAssertEqual(Set(projectRoot.children.map(\.name)), Set(["src/main/java", "pom.xml"]))
+
+        // Files view: reveals .git, target, Boot.class (excluding .DS_Store) and keeps raw directory hierarchy
+        let filesRoot = FileTreeNode(
+            rootURL: tempRoot,
+            filter: ProjectTreeFilterPolicy.filter(for: .files, at: tempRoot),
+            compactMiddlePackages: false
+        )
+        filesRoot.expand()
+        let diskNames = Set(filesRoot.children.map(\.name))
+        XCTAssertTrue(diskNames.contains(".git"))
+        XCTAssertTrue(diskNames.contains("target"))
+        XCTAssertTrue(diskNames.contains("Boot.class"))
+        XCTAssertTrue(diskNames.contains("src"))
+        XCTAssertFalse(diskNames.contains(".DS_Store"))
+
+        let rawSrc = try XCTUnwrap(filesRoot.children.first(where: { $0.name == "src" }))
+        XCTAssertFalse(rawSrc.isCompacted)
+        rawSrc.expand()
+        XCTAssertEqual(rawSrc.children.map(\.name), ["main"])
+    }
 }

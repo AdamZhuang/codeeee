@@ -43,6 +43,7 @@ public final class WorkspaceViewModel {
     public var systemIsDark: Bool = true
     private let themeStore = ThemePreferenceStore()
     private let compactPackagesStore = CompactMiddlePackagesStore()
+    private let sidebarViewModeStore = SidebarViewModeStore()
     private static let lastDarkThemeDefaultsKey = "CodeViewer.LastDarkTheme"
     private static let lastLightThemeDefaultsKey = "CodeViewer.LastLightTheme"
 
@@ -73,8 +74,9 @@ public final class WorkspaceViewModel {
     }
 
     public var isGoToLineSheetPresented: Bool = false
-    public var showIgnoredDirectories: Bool = false {
+    public var sidebarViewMode: SidebarViewMode {
         didSet {
+            sidebarViewModeStore.save(sidebarViewMode)
             if project != nil {
                 reloadProjectTree(preserveExpandedState: true)
             }
@@ -117,6 +119,7 @@ public final class WorkspaceViewModel {
     public init() {
         let loadedPreference = themeStore.load()
         self.themePreference = loadedPreference
+        self.sidebarViewMode = sidebarViewModeStore.load()
         self.compactMiddlePackages = compactPackagesStore.load()
         if let rawDark = UserDefaults.standard.string(forKey: Self.lastDarkThemeDefaultsKey),
            let darkID = AppThemeID(rawValue: rawDark), darkID.isDark {
@@ -234,14 +237,13 @@ public final class WorkspaceViewModel {
         guard let targetURL else { return }
 
         let previouslyExpanded = preserveExpandedState ? (rootNode?.collectExpandedURLs() ?? []) : []
-        let filter = showIgnoredDirectories
-            ? FileTreeFilter(ignoredDirectoryNames: [], ignoredFileNames: [".DS_Store"], ignoredFileExtensions: [])
-            : FileTreeFilter()
+        let filter = ProjectTreeFilterPolicy.filter(for: sidebarViewMode, at: targetURL)
+        let shouldCompact = (sidebarViewMode == .project) && compactMiddlePackages
 
         let root = FileTreeNode(
             rootURL: targetURL,
             filter: filter,
-            compactMiddlePackages: compactMiddlePackages
+            compactMiddlePackages: shouldCompact
         )
         root.expand()
         if !previouslyExpanded.isEmpty {

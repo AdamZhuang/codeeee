@@ -128,6 +128,15 @@ public struct GlobalTextSearchService: Sendable {
             "--max-filesize", "2M",
             "--max-count", "100",
             "--glob", "!.git/",
+            "--glob", "!target/",
+            "--glob", "!build/",
+            "--glob", "!.gradle/",
+            "--glob", "!.settings/",
+            "--glob", "!node_modules/",
+            "--glob", "!dist/",
+            "--glob", "!.next/",
+            "--glob", "!.nuxt/",
+            "--glob", "!vendor/",
             "--glob", "!*.class"
         ]
         args.append(options.isCaseSensitive ? "--case-sensitive" : "--smart-case")
