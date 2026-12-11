@@ -43,14 +43,29 @@ public enum JDTLSServiceStatus: Equatable, Sendable {
     }
 }
 
+public struct SupertypeTarget: Equatable, Sendable {
+    public let location: LSPLocation
+    public let typeName: String
+    public let symbolName: String
+
+    public init(location: LSPLocation, typeName: String, symbolName: String) {
+        self.location = location
+        self.typeName = typeName
+        self.symbolName = symbolName
+    }
+}
+
 public protocol JDTLSClientProtocol: Sendable {
     func start(projectRootURL: URL) async
     func shutdown() async
     func didOpenDocument(uri: String, languageID: String, text: String) async
     func didCloseDocument(uri: String) async
     func definition(uri: String, line: Int, column: Int) async throws -> [LSPLocation]
+    func implementations(uri: String, line: Int, column: Int) async throws -> [LSPLocation]
+    func superTargets(uri: String, line: Int, column: Int) async throws -> [SupertypeTarget]
+    func references(uri: String, line: Int, column: Int, includeDeclaration: Bool) async throws -> [LSPLocation]
     func classFileContents(uri: String) async throws -> String?
-    func cancelActiveDefinitionRequest() async
+    func cancelActiveNavigationRequest() async
 }
 
 public actor JDTLSService: JDTLSClientProtocol {
@@ -61,8 +76,8 @@ public actor JDTLSService: JDTLSClientProtocol {
 
     private var client: LSPClient?
     private var openedURIs: Set<String> = []
-    private var activeDefinitionTask: Task<[LSPLocation], Error>?
-    private var definitionGeneration: Int = 0
+    private var activeNavigationTask: Task<Void, Never>?
+    private var navigationGeneration: Int = 0
     private var isInitialized = false
     private var activeProgressTitles: [String: String] = [:]
 
@@ -138,7 +153,7 @@ public actor JDTLSService: JDTLSClientProtocol {
     }
 
     public func shutdown() async {
-        cancelActiveDefinitionRequest()
+        cancelActiveNavigationRequest()
         isInitialized = false
         openedURIs.removeAll()
         activeProgressTitles.removeAll()
@@ -182,27 +197,20 @@ public actor JDTLSService: JDTLSClientProtocol {
         try? await client.sendNotification(method: "textDocument/didClose", params: params)
     }
 
-    public func cancelActiveDefinitionRequest() {
-        definitionGeneration += 1
-        activeDefinitionTask?.cancel()
-        activeDefinitionTask = nil
+    public func cancelActiveNavigationRequest() {
+        navigationGeneration += 1
+        activeNavigationTask?.cancel()
+        activeNavigationTask = nil
     }
 
     /// Runs `textDocument/definition` at 1-based `(line, column)`, automatically cancelling
-    /// any previously in-flight definition request via `$/cancelRequest` and discarding stale results.
+    /// any previously in-flight navigation request via `$/cancelRequest` and discarding stale results.
     public func definition(uri: String, line: Int, column: Int) async throws -> [LSPLocation] {
-        guard isInitialized, let client else {
-            throw LSPClientError.notStarted
-        }
-
-        cancelActiveDefinitionRequest()
-        let generation = definitionGeneration
         let params = LSPTextDocumentPositionParams(
             textDocument: LSPTextDocumentIdentifier(uri: uri),
             position: LSPPosition.fromOneBased(line: line, column: column)
         )
-
-        let task = Task<[LSPLocation], Error> {
+        return try await runCancellableNavigation { client in
             let result: LSPDefinitionResult = try await client.sendRequest(
                 method: "textDocument/definition",
                 params: params,
@@ -210,20 +218,186 @@ public actor JDTLSService: JDTLSClientProtocol {
             )
             return result.locations
         }
-        activeDefinitionTask = task
+    }
 
-        do {
-            let locations = try await task.value
-            if generation != definitionGeneration {
-                throw CancellationError()
+    /// Runs `textDocument/implementation` at 1-based `(line, column)`.
+    public func implementations(uri: String, line: Int, column: Int) async throws -> [LSPLocation] {
+        let params = LSPTextDocumentPositionParams(
+            textDocument: LSPTextDocumentIdentifier(uri: uri),
+            position: LSPPosition.fromOneBased(line: line, column: column)
+        )
+        return try await runCancellableNavigation { client in
+            let result: LSPDefinitionResult = try await client.sendRequest(
+                method: "textDocument/implementation",
+                params: params,
+                responseType: LSPDefinitionResult.self
+            )
+            return result.locations
+        }
+    }
+
+    /// Runs `textDocument/references` at 1-based `(line, column)` with `includeDeclaration` (default `false`).
+    public func references(
+        uri: String,
+        line: Int,
+        column: Int,
+        includeDeclaration: Bool = false
+    ) async throws -> [LSPLocation] {
+        let params = LSPReferenceParams(
+            textDocument: LSPTextDocumentIdentifier(uri: uri),
+            position: LSPPosition.fromOneBased(line: line, column: column),
+            context: LSPReferenceContext(includeDeclaration: includeDeclaration)
+        )
+        return try await runCancellableNavigation { client in
+            let result: [LSPLocation]? = try await client.sendRequest(
+                method: "textDocument/references",
+                params: params,
+                responseType: [LSPLocation]?.self
+            )
+            return result ?? []
+        }
+    }
+
+    public func prepareTypeHierarchy(uri: String, line: Int, column: Int) async throws -> [LSPTypeHierarchyItem] {
+        guard isInitialized, let client else {
+            throw LSPClientError.notStarted
+        }
+        let params = LSPTextDocumentPositionParams(
+            textDocument: LSPTextDocumentIdentifier(uri: uri),
+            position: LSPPosition.fromOneBased(line: line, column: column)
+        )
+        let result: [LSPTypeHierarchyItem]? = try await client.sendRequest(
+            method: "textDocument/prepareTypeHierarchy",
+            params: params,
+            responseType: [LSPTypeHierarchyItem]?.self
+        )
+        return result ?? []
+    }
+
+    public func supertypes(item: LSPTypeHierarchyItem) async throws -> [LSPTypeHierarchyItem] {
+        guard isInitialized, let client else {
+            throw LSPClientError.notStarted
+        }
+        let result: [LSPTypeHierarchyItem]? = try await client.sendRequest(
+            method: "typeHierarchy/supertypes",
+            params: LSPTypeHierarchySupertypesParams(item: item),
+            responseType: [LSPTypeHierarchyItem]?.self
+        )
+        return result ?? []
+    }
+
+    public func documentSymbols(uri: String) async throws -> [LSPDocumentSymbol] {
+        guard isInitialized, let client else {
+            throw LSPClientError.notStarted
+        }
+        let result: LSPDocumentSymbolResult = try await client.sendRequest(
+            method: "textDocument/documentSymbol",
+            params: LSPDocumentSymbolParams(textDocument: LSPTextDocumentIdentifier(uri: uri)),
+            responseType: LSPDocumentSymbolResult.self
+        )
+        return result.symbols
+    }
+
+    /// Resolves supertype method declarations (or supertype classes/interfaces when cursor is on a type)
+    /// using `textDocument/prepareTypeHierarchy` + `typeHierarchy/supertypes` + `textDocument/documentSymbol`.
+    public func superTargets(uri: String, line: Int, column: Int) async throws -> [SupertypeTarget] {
+        return try await runCancellableNavigation { [self] client in
+            let sourceSymbolResult: LSPDocumentSymbolResult = (try? await client.sendRequest(
+                method: "textDocument/documentSymbol",
+                params: LSPDocumentSymbolParams(textDocument: LSPTextDocumentIdentifier(uri: uri)),
+                responseType: LSPDocumentSymbolResult.self
+            )) ?? LSPDocumentSymbolResult(symbols: [])
+
+            let targetMethod = SupertypeMethodMatcher.enclosingMethod(
+                in: sourceSymbolResult.symbols,
+                atOneBasedLine: line,
+                column: column
+            )
+
+            let prepared: [LSPTypeHierarchyItem]? = try await client.sendRequest(
+                method: "textDocument/prepareTypeHierarchy",
+                params: LSPTextDocumentPositionParams(
+                    textDocument: LSPTextDocumentIdentifier(uri: uri),
+                    position: LSPPosition.fromOneBased(line: line, column: column)
+                ),
+                responseType: [LSPTypeHierarchyItem]?.self
+            )
+
+            guard let rootItems = prepared, !rootItems.isEmpty else {
+                return []
             }
-            activeDefinitionTask = nil
-            return locations
-        } catch {
-            if generation == definitionGeneration {
-                activeDefinitionTask = nil
+
+            // BFS through supertypes (up to depth 5 / 24 types) to support multi-level inheritance
+            var queue: [(item: LSPTypeHierarchyItem, depth: Int)] = []
+            var visited: Set<String> = []
+            for item in rootItems {
+                visited.insert("\(item.uri)#\(item.name)")
+                let directSupers: [LSPTypeHierarchyItem]? = try await client.sendRequest(
+                    method: "typeHierarchy/supertypes",
+                    params: LSPTypeHierarchySupertypesParams(item: item),
+                    responseType: [LSPTypeHierarchyItem]?.self
+                )
+                for sup in directSupers ?? [] {
+                    let key = "\(sup.uri)#\(sup.name)"
+                    if visited.insert(key).inserted {
+                        queue.append((sup, 1))
+                    }
+                }
             }
-            throw error
+
+            if targetMethod == nil {
+                // Cursor is on the class/interface itself: return direct non-Object supertypes first
+                let nonObject = queue.filter { $0.depth == 1 && !SupertypeMethodMatcher.isObjectType($0.item) }
+                let chosen = nonObject.isEmpty ? queue.filter { $0.depth == 1 } : nonObject
+                return chosen.map { entry in
+                    SupertypeTarget(
+                        location: LSPLocation(uri: entry.item.uri, range: entry.item.selectionRange),
+                        typeName: entry.item.name,
+                        symbolName: entry.item.name
+                    )
+                }
+            }
+
+            guard let methodDescriptor = targetMethod else { return [] }
+            var matchedTargets: [SupertypeTarget] = []
+            var objectFallbackTargets: [SupertypeTarget] = []
+            var cursorIndex = 0
+
+            while cursorIndex < queue.count && cursorIndex < 24 {
+                try Task.checkCancellation()
+                let entry = queue[cursorIndex]
+                cursorIndex += 1
+
+                let superSymbols = await self.fetchSymbolsEnsuringOpenedIfJDT(uri: entry.item.uri, client: client)
+                if let matchedSymbol = SupertypeMethodMatcher.findMatchingMethod(for: methodDescriptor, in: superSymbols) {
+                    let target = SupertypeTarget(
+                        location: LSPLocation(uri: entry.item.uri, range: matchedSymbol.selectionRange),
+                        typeName: entry.item.name,
+                        symbolName: matchedSymbol.name
+                    )
+                    if SupertypeMethodMatcher.isObjectType(entry.item) {
+                        objectFallbackTargets.append(target)
+                    } else {
+                        matchedTargets.append(target)
+                    }
+                }
+
+                if entry.depth < 5 && !SupertypeMethodMatcher.isObjectType(entry.item) {
+                    let parents: [LSPTypeHierarchyItem]? = try? await client.sendRequest(
+                        method: "typeHierarchy/supertypes",
+                        params: LSPTypeHierarchySupertypesParams(item: entry.item),
+                        responseType: [LSPTypeHierarchyItem]?.self
+                    )
+                    for parent in parents ?? [] {
+                        let key = "\(parent.uri)#\(parent.name)"
+                        if visited.insert(key).inserted {
+                            queue.append((parent, entry.depth + 1))
+                        }
+                    }
+                }
+            }
+
+            return matchedTargets.isEmpty ? objectFallbackTargets : matchedTargets
         }
     }
 
@@ -236,6 +410,73 @@ public actor JDTLSService: JDTLSClientProtocol {
             params: JDTLSClassFileContentsParams(uri: uri),
             responseType: String?.self
         )
+    }
+
+    private func fetchSymbolsEnsuringOpenedIfJDT(
+        uri: String,
+        client: LSPClient
+    ) async -> [LSPDocumentSymbol] {
+        let initial: LSPDocumentSymbolResult? = try? await client.sendRequest(
+            method: "textDocument/documentSymbol",
+            params: LSPDocumentSymbolParams(textDocument: LSPTextDocumentIdentifier(uri: uri)),
+            responseType: LSPDocumentSymbolResult.self
+        )
+        if let symbols = initial?.symbols, !symbols.isEmpty {
+            return symbols
+        }
+        if JDTURIParser.isJDTURI(uri),
+           !openedURIs.contains(uri),
+           let contents = try? await client.sendRequest(
+               method: "java/classFileContents",
+               params: JDTLSClassFileContentsParams(uri: uri),
+               responseType: String?.self
+           ),
+           !contents.isEmpty {
+            await didOpenDocument(uri: uri, languageID: "java", text: contents)
+            let retry: LSPDocumentSymbolResult? = try? await client.sendRequest(
+                method: "textDocument/documentSymbol",
+                params: LSPDocumentSymbolParams(textDocument: LSPTextDocumentIdentifier(uri: uri)),
+                responseType: LSPDocumentSymbolResult.self
+            )
+            return retry?.symbols ?? []
+        }
+        return []
+    }
+
+    private func runCancellableNavigation<T: Sendable>(
+        _ operation: @escaping @Sendable (LSPClient) async throws -> T
+    ) async throws -> T {
+        guard isInitialized, let client else {
+            throw LSPClientError.notStarted
+        }
+
+        cancelActiveNavigationRequest()
+        let generation = navigationGeneration
+
+        let innerTask = Task<T, Error> {
+            try await operation(client)
+        }
+        activeNavigationTask = Task<Void, Never> {
+            _ = await innerTask.result
+        }
+
+        return try await withTaskCancellationHandler {
+            do {
+                let value = try await innerTask.value
+                if generation != navigationGeneration {
+                    throw CancellationError()
+                }
+                activeNavigationTask = nil
+                return value
+            } catch {
+                if generation == navigationGeneration {
+                    activeNavigationTask = nil
+                }
+                throw error
+            }
+        } onCancel: {
+            innerTask.cancel()
+        }
     }
 
     private func handleNotification(_ notification: LSPNotificationMessage) {

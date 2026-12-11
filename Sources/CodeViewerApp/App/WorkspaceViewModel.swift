@@ -20,6 +20,7 @@ public final class WorkspaceViewModel {
     public private(set) var statusBannerMessage: String?
     public private(set) var jdtlsStatus: JDTLSServiceStatus = .stopped
     public private(set) var isNavigatingDefinition: Bool = false
+    public var symbolPopupState: SymbolPopupState?
 
     public var isGoToLineSheetPresented: Bool = false
     public var showIgnoredDirectories: Bool = false {
@@ -32,11 +33,12 @@ public final class WorkspaceViewModel {
 
     public let editorController = MonacoEditorController()
     private var bannerClearTask: Task<Void, Never>?
-    private let mouseMonitorToken = MouseMonitorToken()
+    private let mouseMonitorToken = EventMonitorToken()
+    private let keyMonitorToken = EventMonitorToken()
 
     private var jdtlsService: JDTLSService?
     private var jdtlsLifecycleTask: Task<Void, Never>?
-    private var activeDefinitionTask: Task<Void, Never>?
+    private var activeNavigationTask: Task<Void, Never>?
     private var attachedSourcesStore: AttachedSourcesStore?
 
     public var activeTab: DocumentTab? {
@@ -49,6 +51,7 @@ public final class WorkspaceViewModel {
             self?.handleBridgeEvent(event)
         }
         installMouseBackForwardMonitor()
+        installKeyboardMonitor()
     }
 
     public func openProjectPanel() {
@@ -75,6 +78,7 @@ public final class WorkspaceViewModel {
             self.navigationHistory.reset()
             self.lastCursorAnchor = nil
             self.lastClickEvent = nil
+            self.symbolPopupState = nil
             self.editorController.clearDocument()
             self.attachedSourcesStore = AttachedSourcesStore(projectRootURL: detected.rootURL)
 
@@ -119,7 +123,9 @@ public final class WorkspaceViewModel {
         )
 
         if let existingIndex = tabs.firstIndex(where: { $0.uri == uri }) {
+            let wasAlreadyActive = (activeTabID == uri)
             if recordHistory {
+                syncCurrentTabIntoHistory()
                 navigationHistory.navigate(to: destination)
             }
             tabs[existingIndex].cursorLine = destination.line
@@ -127,7 +133,18 @@ public final class WorkspaceViewModel {
             if let scrollTop {
                 tabs[existingIndex].scrollTop = scrollTop
             }
-            activateTab(tabs[existingIndex], line: destination.line, column: destination.column, scrollTop: scrollTop)
+
+            if wasAlreadyActive && scrollTop == nil {
+                editorController.revealLocation(
+                    EditorRevealLocationPayload(
+                        line: destination.line,
+                        column: destination.column,
+                        highlight: true
+                    )
+                )
+            } else {
+                activateTab(tabs[existingIndex], line: destination.line, column: destination.column, scrollTop: scrollTop)
+            }
             return
         }
 
@@ -149,6 +166,7 @@ public final class WorkspaceViewModel {
             )
 
             if recordHistory {
+                syncCurrentTabIntoHistory()
                 navigationHistory.navigate(to: destination)
             }
 
@@ -169,6 +187,7 @@ public final class WorkspaceViewModel {
             column: tab.cursorColumn,
             scrollTop: tab.scrollTop
         )
+        syncCurrentTabIntoHistory()
         navigationHistory.navigate(to: destination)
         if let url = tab.fileURL {
             selectedTreeURL = url
@@ -206,17 +225,20 @@ public final class WorkspaceViewModel {
     }
 
     public func goBack() {
+        dismissSymbolPopup()
         guard let target = navigationHistory.goBack() else { return }
         navigateWithoutRecording(to: target)
     }
 
     public func goForward() {
+        dismissSymbolPopup()
         guard let target = navigationHistory.goForward() else { return }
         navigateWithoutRecording(to: target)
     }
 
     public func triggerFindInFile() {
         guard activeTab != nil else { return }
+        dismissSymbolPopup()
         editorController.triggerFind()
     }
 
@@ -232,6 +254,7 @@ public final class WorkspaceViewModel {
 
     public func jumpToLine(_ line: Int, column: Int = 1) {
         guard let tab = activeTab else { return }
+        dismissSymbolPopup()
         let clampedLine = max(1, line)
         let clampedColumn = max(1, column)
         let destination = SourceLocation(
@@ -242,6 +265,7 @@ public final class WorkspaceViewModel {
             column: clampedColumn,
             scrollTop: tab.scrollTop
         )
+        syncCurrentTabIntoHistory()
         navigationHistory.navigate(to: destination)
         updateTabPosition(uri: tab.uri, line: clampedLine, column: clampedColumn)
         editorController.revealLocation(
@@ -253,62 +277,172 @@ public final class WorkspaceViewModel {
         )
     }
 
+    // MARK: - Phase 2 & 3 Navigation Actions
+
     public func goToDefinitionAtCursor() {
         guard let tab = activeTab else { return }
         goToDefinition(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
     }
 
     public func goToDefinition(uri: String, line: Int, column: Int) {
-        guard let jdtlsService else {
-            showBanner("Open a Java project first to resolve declarations")
-            return
-        }
+        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        dismissSymbolPopup()
 
-        if case .unavailable(let reason) = jdtlsStatus {
-            showBanner("JDT LS unavailable: \(reason)")
-            return
-        }
+        recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        let symbolHint = wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
-        // Record exact departure coordinates before jumping.
-        navigationHistory.updateCurrentPosition(uri: uri, line: line, column: column)
-        updateTabPosition(uri: uri, line: line, column: column)
-
-        activeDefinitionTask?.cancel()
-        isNavigatingDefinition = true
-
-        activeDefinitionTask = Task { @MainActor [weak self] in
+        runNavigationTask { [weak self] in
             guard let self else { return }
-            defer {
-                if !Task.isCancelled {
-                    self.isNavigatingDefinition = false
-                }
+            let locations = try await jdtlsService.definition(uri: uri, line: line, column: column)
+            guard !Task.isCancelled else { return }
+
+            guard let target = locations.first else {
+                self.showEmptyNavigationResult("Cannot find declaration to go to")
+                return
             }
 
-            do {
-                let locations = try await jdtlsService.definition(uri: uri, line: line, column: column)
-                guard !Task.isCancelled else { return }
-
-                guard let target = locations.first else {
-                    if self.jdtlsStatus.isIndexingOrStarting {
-                        self.showBanner("Java Language Server is still indexing…")
-                    } else {
-                        self.showBanner("Cannot find declaration to go to")
-                    }
-                    return
-                }
-
-                await self.navigateToLSPLocation(target, recordHistory: true)
-            } catch is CancellationError {
-                // Cancelled by a newer click/jump request.
-            } catch {
-                guard !Task.isCancelled else { return }
-                if self.jdtlsStatus.isIndexingOrStarting {
-                    self.showBanner("Java Language Server is still indexing…")
-                } else {
-                    self.showBanner("Go to Declaration failed: \(error.localizedDescription)")
-                }
+            // IDEA behavior: Cmd+Click / Cmd+B on a declaration itself shows its usages
+            if locations.count == 1,
+               target.uri == uri,
+               target.range.start.oneBasedLine == line {
+                await self.executeShowUsages(
+                    jdtlsService: jdtlsService,
+                    uri: uri,
+                    line: line,
+                    column: column,
+                    symbolTitle: symbolHint
+                )
+                return
             }
+
+            await self.navigateToLSPLocation(target, recordHistory: true)
         }
+    }
+
+    public func goToImplementationsAtCursor() {
+        guard let tab = activeTab else { return }
+        goToImplementations(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
+    }
+
+    public func goToImplementations(uri: String, line: Int, column: Int) {
+        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        dismissSymbolPopup()
+
+        recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
+
+        runNavigationTask { [weak self] in
+            guard let self else { return }
+            let locations = try await jdtlsService.implementations(uri: uri, line: line, column: column)
+            guard !Task.isCancelled else { return }
+
+            if locations.isEmpty {
+                self.showEmptyNavigationResult("No implementations found")
+                return
+            }
+
+            if locations.count == 1 {
+                await self.navigateToLSPLocation(locations[0], recordHistory: true)
+                return
+            }
+
+            let items = await self.buildCandidateItems(
+                from: locations,
+                classifyUsages: false,
+                subtitleHints: Array(repeating: nil, count: locations.count),
+                jdtlsService: jdtlsService
+            )
+            guard !Task.isCancelled else { return }
+
+            self.symbolPopupState = SymbolPopupState(
+                kind: .implementations,
+                symbolTitle: symbolTitle,
+                allItems: items,
+                anchorRect: self.lastCursorAnchor
+            )
+        }
+    }
+
+    public func goToSuperMethodAtCursor() {
+        guard let tab = activeTab else { return }
+        goToSuperMethod(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
+    }
+
+    public func goToSuperMethod(uri: String, line: Int, column: Int) {
+        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        dismissSymbolPopup()
+
+        recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
+
+        runNavigationTask { [weak self] in
+            guard let self else { return }
+            let targets = try await jdtlsService.superTargets(uri: uri, line: line, column: column)
+            guard !Task.isCancelled else { return }
+
+            if targets.isEmpty {
+                self.showEmptyNavigationResult("No super method or superclass found")
+                return
+            }
+
+            if targets.count == 1 {
+                await self.navigateToLSPLocation(targets[0].location, recordHistory: true)
+                return
+            }
+
+            let items = await self.buildCandidateItems(
+                from: targets.map(\.location),
+                classifyUsages: false,
+                subtitleHints: targets.map(\.typeName),
+                jdtlsService: jdtlsService
+            )
+            guard !Task.isCancelled else { return }
+
+            self.symbolPopupState = SymbolPopupState(
+                kind: .superMethods,
+                symbolTitle: symbolTitle,
+                allItems: items,
+                anchorRect: self.lastCursorAnchor
+            )
+        }
+    }
+
+    public func showUsagesAtCursor() {
+        guard let tab = activeTab else { return }
+        let symbolTitle = wordAt(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn) ?? "symbol"
+        showUsages(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn, symbolTitle: symbolTitle)
+    }
+
+    public func showUsages(uri: String, line: Int, column: Int, symbolTitle: String? = nil) {
+        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        dismissSymbolPopup()
+
+        recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        let resolvedTitle = symbolTitle ?? wordAt(uri: uri, line: line, column: column) ?? "symbol"
+
+        runNavigationTask { [weak self] in
+            guard let self else { return }
+            await self.executeShowUsages(
+                jdtlsService: jdtlsService,
+                uri: uri,
+                line: line,
+                column: column,
+                symbolTitle: resolvedTitle
+            )
+        }
+    }
+
+    public func selectPopupCandidate(_ item: NavigationCandidateItem) {
+        dismissSymbolPopup()
+        Task { @MainActor [weak self] in
+            await self?.navigateToLSPLocation(item.location, recordHistory: true)
+        }
+    }
+
+    public func dismissSymbolPopup() {
+        guard symbolPopupState != nil else { return }
+        symbolPopupState = nil
+        editorController.focus()
     }
 
     public func attachSourcesForActiveTab() {
@@ -367,11 +501,237 @@ public final class WorkspaceViewModel {
     }
 
     public func handleReservedShortcut(_ shortcut: IDEAShortcut) {
-        if shortcut == .goToDeclaration {
+        switch shortcut {
+        case .goToDeclaration:
             goToDefinitionAtCursor()
-            return
+        case .goToImplementation:
+            goToImplementationsAtCursor()
+        case .goToSuperMethod:
+            goToSuperMethodAtCursor()
+        case .findUsages:
+            showUsagesAtCursor()
+        default:
+            showBanner("\(shortcut.title) (\(shortcut.displayKeyCombo)) — ready for next phase")
         }
-        showBanner("\(shortcut.title) (\(shortcut.displayKeyCombo)) — ready for next phase")
+    }
+
+    // MARK: - Private Navigation & JDT LS Helpers
+
+    private func readyJDTLSOrShowBanner() -> JDTLSService? {
+        guard let jdtlsService else {
+            showBanner("Open a Java project first to use code navigation")
+            return nil
+        }
+        if case .unavailable(let reason) = jdtlsStatus {
+            showBanner("JDT LS unavailable: \(reason)")
+            return nil
+        }
+        return jdtlsService
+    }
+
+    private func recordCursorAnchorBeforeNavigation(uri: String, line: Int, column: Int) {
+        navigationHistory.updateCurrentPosition(uri: uri, line: line, column: column)
+        updateTabPosition(uri: uri, line: line, column: column)
+    }
+
+    private func syncCurrentTabIntoHistory() {
+        guard let tab = activeTab else { return }
+        navigationHistory.updateCurrentPosition(
+            uri: tab.uri,
+            line: tab.cursorLine,
+            column: tab.cursorColumn,
+            scrollTop: tab.scrollTop
+        )
+    }
+
+    private func runNavigationTask(_ operation: @escaping @MainActor () async throws -> Void) {
+        activeNavigationTask?.cancel()
+        isNavigatingDefinition = true
+
+        activeNavigationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.isNavigatingDefinition = false
+                }
+            }
+            do {
+                try await operation()
+            } catch is CancellationError {
+                // Superseded by a newer navigation request.
+            } catch {
+                guard !Task.isCancelled else { return }
+                if self.jdtlsStatus.isIndexingOrStarting {
+                    self.showBanner("Java Language Server is still indexing…")
+                } else {
+                    self.showBanner("Navigation failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func executeShowUsages(
+        jdtlsService: JDTLSService,
+        uri: String,
+        line: Int,
+        column: Int,
+        symbolTitle: String
+    ) async {
+        do {
+            let locations = try await jdtlsService.references(
+                uri: uri,
+                line: line,
+                column: column,
+                includeDeclaration: false
+            )
+            guard !Task.isCancelled else { return }
+
+            if locations.isEmpty {
+                showEmptyNavigationResult("No usages found for \(symbolTitle)")
+                return
+            }
+
+            let items = await buildCandidateItems(
+                from: locations,
+                classifyUsages: true,
+                subtitleHints: Array(repeating: nil, count: locations.count),
+                jdtlsService: jdtlsService
+            )
+            guard !Task.isCancelled else { return }
+
+            symbolPopupState = SymbolPopupState(
+                kind: .usages,
+                symbolTitle: symbolTitle,
+                allItems: items,
+                filterMode: .all,
+                selectedIndex: 0,
+                anchorRect: lastCursorAnchor
+            )
+        } catch is CancellationError {
+            // Cancelled by newer request.
+        } catch {
+            guard !Task.isCancelled else { return }
+            if jdtlsStatus.isIndexingOrStarting {
+                showBanner("Java Language Server is still indexing…")
+            } else {
+                showBanner("Show Usages failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func showEmptyNavigationResult(_ fallbackMessage: String) {
+        if jdtlsStatus.isIndexingOrStarting {
+            showBanner("Java Language Server is still indexing…")
+        } else {
+            showBanner(fallbackMessage)
+        }
+    }
+
+    private func buildCandidateItems(
+        from locations: [LSPLocation],
+        classifyUsages: Bool,
+        subtitleHints: [String?],
+        jdtlsService: JDTLSService
+    ) async -> [NavigationCandidateItem] {
+        var textCache: [String: [String]] = [:]
+        for tab in tabs {
+            textCache[tab.uri] = tab.content.components(separatedBy: .newlines)
+        }
+
+        var items: [NavigationCandidateItem] = []
+        items.reserveCapacity(locations.count)
+
+        for (index, location) in locations.enumerated() {
+            let uri = location.uri
+            let lineNum = location.range.start.oneBasedLine
+            let colNum = location.range.start.oneBasedColumn
+            let isDep = JDTURIParser.isJDTURI(uri)
+
+            let lines: [String]
+            if let cached = textCache[uri] {
+                lines = cached
+            } else if isDep {
+                if let parsed = JDTURIParser.parse(uri),
+                   let attachedJar = attachedSourcesStore?.sourcesJarURL(for: parsed.dependencyKey),
+                   let extracted = try? SourcesJarReader.extractSource(from: attachedJar, for: parsed) {
+                    lines = extracted.components(separatedBy: .newlines)
+                } else if let contents = try? await jdtlsService.classFileContents(uri: uri) {
+                    lines = contents.components(separatedBy: .newlines)
+                } else {
+                    lines = []
+                }
+                textCache[uri] = lines
+            } else if let fileURL = URL(string: uri), fileURL.isFileURL,
+                      let text = try? DocumentFileReader.readText(at: fileURL) {
+                lines = text.components(separatedBy: .newlines)
+                textCache[uri] = lines
+            } else {
+                lines = []
+                textCache[uri] = []
+            }
+
+            let rawLine = (lineNum >= 1 && lineNum <= lines.count) ? lines[lineNum - 1] : ""
+            let usageKind: UsageKind? = classifyUsages
+                ? ReferenceUsageClassifier.classify(lineText: rawLine, oneBasedColumn: colNum)
+                : nil
+
+            let fileName: String
+            let displayPath: String
+            if let parsed = JDTURIParser.parse(uri) {
+                fileName = parsed.className
+                displayPath = parsed.virtualDisplayPath
+            } else if let url = URL(string: uri), url.isFileURL {
+                fileName = url.lastPathComponent
+                displayPath = relativePath(of: url)
+            } else {
+                fileName = uri
+                displayPath = uri
+            }
+
+            let hint = index < subtitleHints.count ? subtitleHints[index] : nil
+            items.append(
+                NavigationCandidateItem(
+                    location: location,
+                    fileName: fileName,
+                    displayPath: displayPath,
+                    codeSnippet: rawLine,
+                    usageKind: usageKind,
+                    isDependency: isDep,
+                    subtitleHint: hint
+                )
+            )
+        }
+
+        return items
+    }
+
+    private func wordAt(uri: String, line: Int, column: Int) -> String? {
+        guard let tab = tabs.first(where: { $0.uri == uri }) else { return nil }
+        let lines = tab.content.components(separatedBy: .newlines)
+        guard line >= 1, line <= lines.count else { return nil }
+        let lineText = lines[line - 1]
+        let utf16 = Array(lineText.utf16)
+        guard !utf16.isEmpty else { return nil }
+        let idx = min(max(0, column - 1), utf16.count - 1)
+
+        func isIdent(_ unit: UTF16.CodeUnit) -> Bool {
+            (unit >= 48 && unit <= 57)
+                || (unit >= 65 && unit <= 90)
+                || (unit >= 97 && unit <= 122)
+                || unit == 95
+                || unit == 36
+        }
+
+        var probe = idx
+        if !isIdent(utf16[probe]) && probe > 0 && isIdent(utf16[probe - 1]) {
+            probe -= 1
+        }
+        guard isIdent(utf16[probe]) else { return nil }
+        var start = probe
+        while start > 0 && isIdent(utf16[start - 1]) { start -= 1 }
+        var end = probe
+        while end + 1 < utf16.count && isIdent(utf16[end + 1]) { end += 1 }
+        return String(utf16CodeUnits: Array(utf16[start...end]), count: end - start + 1)
     }
 
     private func startJDTLS(for rootURL: URL) {
@@ -463,7 +823,9 @@ public final class WorkspaceViewModel {
         )
 
         if let existingIndex = tabs.firstIndex(where: { $0.uri == uri }) {
+            let wasAlreadyActive = (activeTabID == uri)
             if recordHistory {
+                syncCurrentTabIntoHistory()
                 navigationHistory.navigate(to: destination)
             }
             tabs[existingIndex].cursorLine = destination.line
@@ -471,7 +833,17 @@ public final class WorkspaceViewModel {
             if let scrollTop {
                 tabs[existingIndex].scrollTop = scrollTop
             }
-            activateTab(tabs[existingIndex], line: destination.line, column: destination.column, scrollTop: scrollTop)
+            if wasAlreadyActive && scrollTop == nil {
+                editorController.revealLocation(
+                    EditorRevealLocationPayload(
+                        line: destination.line,
+                        column: destination.column,
+                        highlight: true
+                    )
+                )
+            } else {
+                activateTab(tabs[existingIndex], line: destination.line, column: destination.column, scrollTop: scrollTop)
+            }
             return
         }
 
@@ -491,6 +863,7 @@ public final class WorkspaceViewModel {
             )
 
             if recordHistory {
+                syncCurrentTabIntoHistory()
                 navigationHistory.navigate(to: destination)
             }
 
@@ -540,12 +913,16 @@ public final class WorkspaceViewModel {
     }
 
     private func navigateWithoutRecording(to location: SourceLocation) {
+        let restoredScrollTop: Double? = location.scrollTop > 0
+            ? location.scrollTop
+            : (location.line == 1 ? 0 : nil)
+
         if let filePath = location.filePath {
             openFile(
                 URL(fileURLWithPath: filePath),
                 line: location.line,
                 column: location.column,
-                scrollTop: location.scrollTop,
+                scrollTop: restoredScrollTop,
                 recordHistory: false
             )
         } else if JDTURIParser.isJDTURI(location.uri) {
@@ -554,12 +931,12 @@ public final class WorkspaceViewModel {
                     uri: location.uri,
                     line: location.line,
                     column: location.column,
-                    scrollTop: location.scrollTop,
+                    scrollTop: restoredScrollTop,
                     recordHistory: false
                 )
             }
         } else if let tab = tabs.first(where: { $0.uri == location.uri }) {
-            activateTab(tab, line: location.line, column: location.column, scrollTop: location.scrollTop)
+            activateTab(tab, line: location.line, column: location.column, scrollTop: restoredScrollTop)
         }
     }
 
@@ -608,8 +985,17 @@ public final class WorkspaceViewModel {
                 pixelY: click.pixelY,
                 lineHeight: click.lineHeight
             )
-            if click.metaKey {
+            if click.metaKey && click.altKey {
+                goToImplementations(uri: click.uri, line: click.line, column: click.column)
+            } else if click.metaKey {
                 goToDefinition(uri: click.uri, line: click.line, column: click.column)
+            } else if click.altKey {
+                showUsages(
+                    uri: click.uri,
+                    line: click.line,
+                    column: click.column,
+                    symbolTitle: click.wordAtPosition
+                )
             }
         case .scrollChanged(let scroll):
             if let idx = tabs.firstIndex(where: { $0.uri == scroll.uri }) {
@@ -624,8 +1010,9 @@ public final class WorkspaceViewModel {
             case "globalSearch": handleReservedShortcut(.globalSearch)
             case "goToLine": isGoToLineSheetPresented = true
             case "goToDeclaration": goToDefinitionAtCursor()
-            case "goToImplementation": handleReservedShortcut(.goToImplementation)
-            case "findUsages": handleReservedShortcut(.findUsages)
+            case "goToImplementation": goToImplementationsAtCursor()
+            case "goToSuperMethod": goToSuperMethodAtCursor()
+            case "findUsages": showUsagesAtCursor()
             default: break
             }
         case .error(let message):
@@ -679,9 +1066,61 @@ public final class WorkspaceViewModel {
             return event
         }
     }
+
+    private func installKeyboardMonitor() {
+        keyMonitorToken.token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            let modifiers = event.modifierFlags
+            let handled = MainActor.assumeIsolated {
+                self?.handleMonitorKeyDown(keyCode: keyCode, modifiers: modifiers) ?? false
+            }
+            return handled ? nil : event
+        }
+    }
+
+    private func handleMonitorKeyDown(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        // Handle popup keyboard navigation even when WKWebView currently holds first responder.
+        if var popup = symbolPopupState {
+            let items = popup.visibleItems
+            switch keyCode {
+            case 53: // Esc
+                dismissSymbolPopup()
+                return true
+            case 125: // Down Arrow
+                if !items.isEmpty {
+                    popup.selectedIndex = (popup.selectedIndex + 1) % items.count
+                    symbolPopupState = popup
+                }
+                return true
+            case 126: // Up Arrow
+                if !items.isEmpty {
+                    popup.selectedIndex = (popup.selectedIndex - 1 + items.count) % items.count
+                    symbolPopupState = popup
+                }
+                return true
+            case 36, 76: // Return / Enter
+                if !items.isEmpty {
+                    let safeIndex = min(max(0, popup.selectedIndex), items.count - 1)
+                    let chosen = items[safeIndex]
+                    selectPopupCandidate(chosen)
+                }
+                return true
+            default:
+                break
+            }
+        }
+
+        // Support IDEA's Option+Cmd+F7 (Show Usages) and Option+F7 reliably across WKWebView.
+        if keyCode == 98 && modifiers.contains(.option) {
+            showUsagesAtCursor()
+            return true
+        }
+
+        return false
+    }
 }
 
-private final class MouseMonitorToken: @unchecked Sendable {
+private final class EventMonitorToken: @unchecked Sendable {
     var token: Any?
 
     deinit {

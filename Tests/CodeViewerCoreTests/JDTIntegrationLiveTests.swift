@@ -115,6 +115,58 @@ final class JDTIntegrationLiveTests: XCTestCase {
         let appURL = srcPkgDir.appendingPathComponent("App.java")
         try appSource.write(to: appURL, atomically: true, encoding: .utf8)
 
+        let paymentSource = """
+        package com.example.app;
+
+        public interface Payment {
+            void pay(int amount);
+        }
+        """
+        let paymentURL = srcPkgDir.appendingPathComponent("Payment.java")
+        try paymentSource.write(to: paymentURL, atomically: true, encoding: .utf8)
+
+        let cardPaymentSource = """
+        package com.example.app;
+
+        public class CardPayment implements Payment {
+            @Override
+            public void pay(int amount) {
+                System.out.println("card:" + amount);
+            }
+        }
+        """
+        let cardPaymentURL = srcPkgDir.appendingPathComponent("CardPayment.java")
+        try cardPaymentSource.write(to: cardPaymentURL, atomically: true, encoding: .utf8)
+
+        let cashPaymentSource = """
+        package com.example.app;
+
+        public class CashPayment implements Payment {
+            @Override
+            public void pay(int amount) {
+                System.out.println("cash:" + amount);
+            }
+        }
+        """
+        let cashPaymentURL = srcPkgDir.appendingPathComponent("CashPayment.java")
+        try cashPaymentSource.write(to: cashPaymentURL, atomically: true, encoding: .utf8)
+
+        let checkoutSource = """
+        package com.example.app;
+
+        import java.util.function.IntConsumer;
+
+        public class Checkout {
+            public void runCheckout(Payment payment) {
+                payment.pay(100);
+                IntConsumer fn = payment::pay;
+                fn.accept(200);
+            }
+        }
+        """
+        let checkoutURL = srcPkgDir.appendingPathComponent("Checkout.java")
+        try checkoutSource.write(to: checkoutURL, atomically: true, encoding: .utf8)
+
         // 3. Start JDTLSService with an isolated temp cache
         let cache = JDTLSWorkspaceCache(baseDirectory: tempRoot.appendingPathComponent("jdt-cache", isDirectory: true))
         let statusBox = StatusRecorder()
@@ -189,6 +241,42 @@ final class JDTIntegrationLiveTests: XCTestCase {
             XCTAssertFalse(nestedDefs.isEmpty, "Expected nested definition inside jdt:// dependency tab")
             XCTAssertTrue(JDTURIParser.isJDTURI(nestedDefs[0].uri))
         }
+
+        // 8. Phase 3a Forward: Payment.pay -> implementations (CardPayment & CashPayment)
+        let paymentURI = paymentURL.standardizedFileURL.absoluteString
+        let cardURI = cardPaymentURL.standardizedFileURL.absoluteString
+        let cashURI = cashPaymentURL.standardizedFileURL.absoluteString
+        let checkoutURI = checkoutURL.standardizedFileURL.absoluteString
+        await service.didOpenDocument(uri: paymentURI, languageID: "java", text: paymentSource)
+        await service.didOpenDocument(uri: cardURI, languageID: "java", text: cardPaymentSource)
+        await service.didOpenDocument(uri: cashURI, languageID: "java", text: cashPaymentSource)
+        await service.didOpenDocument(uri: checkoutURI, languageID: "java", text: checkoutSource)
+
+        let implLocations = try await service.implementations(uri: paymentURI, line: 4, column: 11)
+        let implPaths = Set(implLocations.compactMap { URL(string: $0.uri)?.lastPathComponent })
+        print("LIVE_JDT_IMPLEMENTATIONS:", implPaths)
+        XCTAssertTrue(implPaths.contains("CardPayment.java"), "Expected CardPayment.java in \(implPaths)")
+        XCTAssertTrue(implPaths.contains("CashPayment.java"), "Expected CashPayment.java in \(implPaths)")
+
+        // 9. Phase 3a Reverse: CardPayment.pay -> super interface Payment.pay via TypeHierarchy + supertypes
+        let superTargets = try await service.superTargets(uri: cardURI, line: 5, column: 18)
+        print("LIVE_JDT_SUPERTARGETS:", superTargets)
+        XCTAssertFalse(superTargets.isEmpty, "Expected Payment.pay super target")
+        XCTAssertEqual(URL(string: superTargets[0].location.uri)?.lastPathComponent, "Payment.java")
+        XCTAssertEqual(superTargets[0].location.range.start.oneBasedLine, 4)
+
+        // 10. Phase 3b Callers / References: Payment.pay -> Checkout call site & :: method ref (excluding declaration)
+        let refs = try await service.references(uri: paymentURI, line: 4, column: 11, includeDeclaration: false)
+        print("LIVE_JDT_REFERENCES_COUNT:", refs.count)
+        let checkoutRefs = refs.filter { URL(string: $0.uri)?.lastPathComponent == "Checkout.java" }
+        XCTAssertEqual(checkoutRefs.count, 2, "Expected both call site and method ref in Checkout.java: \(refs)")
+        let checkoutLines = checkoutSource.components(separatedBy: .newlines)
+        let classifiedKinds = checkoutRefs.map { ref in
+            let lineIdx = ref.range.start.oneBasedLine - 1
+            let text = (lineIdx >= 0 && lineIdx < checkoutLines.count) ? checkoutLines[lineIdx] : ""
+            return ReferenceUsageClassifier.classify(lineText: text, oneBasedColumn: ref.range.start.oneBasedColumn)
+        }
+        XCTAssertEqual(Set(classifiedKinds), [.methodCall, .methodReference])
 
         await service.shutdown()
     }

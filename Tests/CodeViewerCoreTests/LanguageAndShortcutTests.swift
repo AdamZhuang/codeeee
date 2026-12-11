@@ -19,7 +19,8 @@ final class LanguageAndShortcutTests: XCTestCase {
         XCTAssertEqual(IDEAShortcut.globalSearch.displayKeyCombo, "⌘⇧F")
         XCTAssertEqual(IDEAShortcut.goToDeclaration.displayKeyCombo, "⌘B")
         XCTAssertEqual(IDEAShortcut.goToImplementation.displayKeyCombo, "⌥⌘B")
-        XCTAssertEqual(IDEAShortcut.findUsages.displayKeyCombo, "⌥F7")
+        XCTAssertEqual(IDEAShortcut.goToSuperMethod.displayKeyCombo, "⌘U")
+        XCTAssertEqual(IDEAShortcut.findUsages.displayKeyCombo, "⌥⌘F7")
     }
 
     func testDocumentFileReaderRejectsBinaryAndReadsUTF8() throws {

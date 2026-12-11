@@ -230,6 +230,18 @@ public struct JDTLSInitializeParams: Encodable, Sendable {
                 ]),
                 "definition": .object([
                     "linkSupport": .bool(true)
+                ]),
+                "implementation": .object([
+                    "linkSupport": .bool(true)
+                ]),
+                "typeHierarchy": .object([
+                    "dynamicRegistration": .bool(false)
+                ]),
+                "references": .object([
+                    "dynamicRegistration": .bool(false)
+                ]),
+                "documentSymbol": .object([
+                    "hierarchicalDocumentSymbolSupport": .bool(true)
                 ])
             ])
         ])
@@ -310,5 +322,156 @@ public enum JDTLSProgressUpdate: Equatable, Sendable {
         default:
             return nil
         }
+    }
+}
+
+public struct LSPReferenceContext: Codable, Equatable, Sendable {
+    public let includeDeclaration: Bool
+
+    public init(includeDeclaration: Bool = false) {
+        self.includeDeclaration = includeDeclaration
+    }
+}
+
+public struct LSPReferenceParams: Codable, Equatable, Sendable {
+    public let textDocument: LSPTextDocumentIdentifier
+    public let position: LSPPosition
+    public let context: LSPReferenceContext
+
+    public init(
+        textDocument: LSPTextDocumentIdentifier,
+        position: LSPPosition,
+        context: LSPReferenceContext = LSPReferenceContext(includeDeclaration: false)
+    ) {
+        self.textDocument = textDocument
+        self.position = position
+        self.context = context
+    }
+}
+
+public struct LSPTypeHierarchyItem: Codable, Equatable, Hashable, Sendable {
+    public let name: String
+    public let kind: Int
+    public let detail: String?
+    public let uri: String
+    public let range: LSPRange
+    public let selectionRange: LSPRange
+    public let data: JSONValue?
+
+    public init(
+        name: String,
+        kind: Int,
+        detail: String? = nil,
+        uri: String,
+        range: LSPRange,
+        selectionRange: LSPRange,
+        data: JSONValue? = nil
+    ) {
+        self.name = name
+        self.kind = kind
+        self.detail = detail
+        self.uri = uri
+        self.range = range
+        self.selectionRange = selectionRange
+        self.data = data
+    }
+}
+
+public struct LSPTypeHierarchySupertypesParams: Codable, Equatable, Sendable {
+    public let item: LSPTypeHierarchyItem
+
+    public init(item: LSPTypeHierarchyItem) {
+        self.item = item
+    }
+}
+
+public struct LSPDocumentSymbolParams: Codable, Equatable, Sendable {
+    public let textDocument: LSPTextDocumentIdentifier
+
+    public init(textDocument: LSPTextDocumentIdentifier) {
+        self.textDocument = textDocument
+    }
+}
+
+public struct LSPDocumentSymbol: Codable, Equatable, Sendable {
+    public let name: String
+    public let detail: String?
+    public let kind: Int
+    public let range: LSPRange
+    public let selectionRange: LSPRange
+    public let children: [LSPDocumentSymbol]?
+
+    public init(
+        name: String,
+        detail: String? = nil,
+        kind: Int,
+        range: LSPRange,
+        selectionRange: LSPRange,
+        children: [LSPDocumentSymbol]? = nil
+    ) {
+        self.name = name
+        self.detail = detail
+        self.kind = kind
+        self.range = range
+        self.selectionRange = selectionRange
+        self.children = children
+    }
+}
+
+public struct LSPSymbolInformation: Codable, Equatable, Sendable {
+    public let name: String
+    public let kind: Int
+    public let containerName: String?
+    public let location: LSPLocation
+
+    public init(
+        name: String,
+        kind: Int,
+        containerName: String? = nil,
+        location: LSPLocation
+    ) {
+        self.name = name
+        self.kind = kind
+        self.containerName = containerName
+        self.location = location
+    }
+
+    public func asDocumentSymbol() -> LSPDocumentSymbol {
+        LSPDocumentSymbol(
+            name: name,
+            detail: containerName,
+            kind: kind,
+            range: location.range,
+            selectionRange: location.range,
+            children: nil
+        )
+    }
+}
+
+public struct LSPDocumentSymbolResult: Equatable, Sendable, Decodable {
+    public let symbols: [LSPDocumentSymbol]
+
+    public init(symbols: [LSPDocumentSymbol]) {
+        self.symbols = symbols
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self.symbols = []
+            return
+        }
+        if let hierarchical = try? container.decode([LSPDocumentSymbol].self) {
+            self.symbols = hierarchical
+            return
+        }
+        if let flat = try? container.decode([LSPSymbolInformation].self) {
+            self.symbols = flat.map { $0.asDocumentSymbol() }
+            return
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container,
+            debugDescription: "Expected [DocumentSymbol], [SymbolInformation], or null"
+        )
     }
 }

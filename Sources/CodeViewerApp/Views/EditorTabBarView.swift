@@ -69,6 +69,33 @@ public struct EditorTabBarView: View {
                         .help("Go to Declaration (\(IDEAShortcut.goToDeclaration.displayKeyCombo))")
 
                         Button {
+                            viewModel.goToImplementationsAtCursor()
+                        } label: {
+                            Image(systemName: "arrow.down.right.circle")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Go to Implementation(s) (\(IDEAShortcut.goToImplementation.displayKeyCombo))")
+
+                        Button {
+                            viewModel.goToSuperMethodAtCursor()
+                        } label: {
+                            Image(systemName: "arrow.up.right.circle")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Go to Super Method / Class (\(IDEAShortcut.goToSuperMethod.displayKeyCombo))")
+
+                        Button {
+                            viewModel.showUsagesAtCursor()
+                        } label: {
+                            Image(systemName: "list.bullet.rectangle")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Show Usages / Callers (\(IDEAShortcut.findUsages.displayKeyCombo))")
+
+                        Button {
                             viewModel.triggerFindInFile()
                         } label: {
                             Image(systemName: "magnifyingglass")

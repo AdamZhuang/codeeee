@@ -98,14 +98,22 @@ struct CodeViewerApp: App {
                 .disabled(viewModel.activeTab == nil)
 
                 Button("Go to Implementation(s)") {
-                    viewModel.handleReservedShortcut(.goToImplementation)
+                    viewModel.goToImplementationsAtCursor()
                 }
                 .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(viewModel.activeTab == nil)
 
-                Button("Find Usages / Callers") {
-                    viewModel.handleReservedShortcut(.findUsages)
+                Button("Go to Super Method / Class") {
+                    viewModel.goToSuperMethodAtCursor()
                 }
-                .keyboardShortcut(KeyEquivalent("\u{F70A}"), modifiers: .option) // Option + F7
+                .keyboardShortcut("u", modifiers: .command)
+                .disabled(viewModel.activeTab == nil)
+
+                Button("Show Usages / Callers") {
+                    viewModel.showUsagesAtCursor()
+                }
+                .keyboardShortcut(KeyEquivalent("\u{F70A}"), modifiers: [.command, .option]) // Option + Cmd + F7
+                .disabled(viewModel.activeTab == nil)
             }
         }
     }

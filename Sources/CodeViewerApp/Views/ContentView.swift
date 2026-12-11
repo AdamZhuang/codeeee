@@ -19,20 +19,35 @@ public struct ContentView: View {
                     EditorTabBarView(viewModel: viewModel)
                     Divider()
 
-                    ZStack {
-                        MonacoWebView(
-                            controller: viewModel.editorController,
-                            isDarkMode: colorScheme == .dark
-                        )
-                        .opacity(viewModel.activeTab == nil ? 0 : 1)
-                        .allowsHitTesting(viewModel.activeTab != nil)
-
-                        if viewModel.activeTab == nil {
-                            EmptyProjectView(
-                                hasProject: viewModel.project != nil,
-                                projectName: viewModel.project?.name,
-                                onOpenProject: { viewModel.openProjectPanel() }
+                    GeometryReader { geometry in
+                        ZStack(alignment: .topLeading) {
+                            MonacoWebView(
+                                controller: viewModel.editorController,
+                                isDarkMode: colorScheme == .dark
                             )
+                            .opacity(viewModel.activeTab == nil ? 0 : 1)
+                            .allowsHitTesting(viewModel.activeTab != nil)
+
+                            if viewModel.activeTab == nil {
+                                EmptyProjectView(
+                                    hasProject: viewModel.project != nil,
+                                    projectName: viewModel.project?.name,
+                                    onOpenProject: { viewModel.openProjectPanel() }
+                                )
+                            }
+
+                            if let popupBinding = popupStateBinding {
+                                SymbolPopupView(
+                                    state: popupBinding,
+                                    containerSize: geometry.size,
+                                    onSelect: { item in
+                                        viewModel.selectPopupCandidate(item)
+                                    },
+                                    onDismiss: {
+                                        viewModel.dismissSymbolPopup()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -52,6 +67,23 @@ public struct ContentView: View {
                 }
             )
         }
+    }
+
+    private var popupStateBinding: Binding<SymbolPopupState>? {
+        guard viewModel.symbolPopupState != nil else { return nil }
+        return Binding(
+            get: {
+                viewModel.symbolPopupState ?? SymbolPopupState(
+                    kind: .usages,
+                    symbolTitle: "",
+                    allItems: [],
+                    anchorRect: nil
+                )
+            },
+            set: { newValue in
+                viewModel.symbolPopupState = newValue
+            }
+        )
     }
 
     private var windowTitle: String {
