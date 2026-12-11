@@ -163,6 +163,10 @@ struct CodeViewerApp: App {
                         }
                     }
                 }
+
+                Divider()
+
+                Toggle("Compact Middle Packages", isOn: $viewModel.compactMiddlePackages)
             }
         }
     }

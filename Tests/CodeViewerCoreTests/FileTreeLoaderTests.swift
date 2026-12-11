@@ -22,7 +22,7 @@ final class FileTreeLoaderTests: XCTestCase {
                 withIntermediateDirectories: true
             )
         }
-        for file in [".DS_Store", ".classpath", ".project", ".factorypath", "pom.xml", "README.md"] {
+        for file in [".DS_Store", ".classpath", ".project", ".factorypath", "Tool.class", "Inner.CLASS", "pom.xml", "README.md"] {
             FileManager.default.createFile(atPath: tempRoot.appendingPathComponent(file).path, contents: Data())
         }
 
@@ -30,14 +30,20 @@ final class FileTreeLoaderTests: XCTestCase {
         XCTAssertEqual(entries.map(\.name), ["src", "pom.xml", "README.md"])
         XCTAssertEqual(entries.map(\.isDirectory), [true, false, false])
 
-        // Enabling "Show hidden" reveals build & JDT LS metadata while keeping .DS_Store hidden.
-        let unhiddenFilter = FileTreeFilter(ignoredDirectoryNames: [], ignoredFileNames: [".DS_Store"])
+        // Enabling "Show hidden" reveals build metadata, JDT LS files, and *.class while keeping .DS_Store hidden.
+        let unhiddenFilter = FileTreeFilter(
+            ignoredDirectoryNames: [],
+            ignoredFileNames: [".DS_Store"],
+            ignoredFileExtensions: []
+        )
         let revealedEntries = try FileTreeLoader(filter: unhiddenFilter).loadChildren(of: tempRoot)
         let revealedNames = Set(revealedEntries.map(\.name))
         XCTAssertTrue(revealedNames.contains(".settings"))
         XCTAssertTrue(revealedNames.contains(".classpath"))
         XCTAssertTrue(revealedNames.contains(".project"))
         XCTAssertTrue(revealedNames.contains(".factorypath"))
+        XCTAssertTrue(revealedNames.contains("Tool.class"))
+        XCTAssertTrue(revealedNames.contains("Inner.CLASS"))
         XCTAssertFalse(revealedNames.contains(".DS_Store"))
     }
 
@@ -96,5 +102,148 @@ final class FileTreeLoaderTests: XCTestCase {
         XCTAssertTrue(mainNode.isExpanded)
         XCTAssertFalse(testNode.isLoaded)
         XCTAssertFalse(testNode.isExpanded)
+    }
+
+    @MainActor
+    func testCompactMiddlePackagesFoldsSourceRootAndPackageChains() throws {
+        let pkgDir = tempRoot.appendingPathComponent("src/main/java/org/example/agent", isDirectory: true)
+        try FileManager.default.createDirectory(at: pkgDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(
+            atPath: pkgDir.appendingPathComponent("Config.java").path,
+            contents: Data("public class Config {}".utf8)
+        )
+        // Add a hidden `.class` file inside intermediate `org/example` to ensure filtering happens before compaction.
+        let intermediateDir = tempRoot.appendingPathComponent("src/main/java/org/example", isDirectory: true)
+        FileManager.default.createFile(
+            atPath: intermediateDir.appendingPathComponent("Helper.class").path,
+            contents: Data([0xCA, 0xFE, 0xBA, 0xBE])
+        )
+
+        let root = FileTreeNode(rootURL: tempRoot, compactMiddlePackages: true)
+        root.expand()
+        XCTAssertEqual(root.children.map(\.name), ["src/main/java"])
+        let sourceRoot = try XCTUnwrap(root.children.first)
+        XCTAssertTrue(sourceRoot.isCompacted)
+        XCTAssertFalse(sourceRoot.isPackageCompacted)
+        XCTAssertEqual(sourceRoot.url, tempRoot.appendingPathComponent("src/main/java").standardizedFileURL)
+        XCTAssertFalse(sourceRoot.isLoaded)
+
+        sourceRoot.expand()
+        XCTAssertEqual(sourceRoot.children.map(\.name), ["org.example.agent"])
+        let pkgNode = try XCTUnwrap(sourceRoot.children.first)
+        XCTAssertTrue(pkgNode.isCompacted)
+        XCTAssertTrue(pkgNode.isPackageCompacted)
+        XCTAssertEqual(pkgNode.url, pkgDir.standardizedFileURL)
+        XCTAssertEqual(pkgNode.representedURLs.count, 3)
+
+        pkgNode.expand()
+        XCTAssertEqual(pkgNode.children.map(\.name), ["Config.java"])
+    }
+
+    @MainActor
+    func testCompactMiddlePackagesFoldsGenericChainAndRespectsSiblingFilesAndEmptyDirs() throws {
+        // 1. Generic chain a/b/c -> a.b.c
+        let abcDir = tempRoot.appendingPathComponent("a/b/c", isDirectory: true)
+        try FileManager.default.createDirectory(at: abcDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: abcDir.appendingPathComponent("Hello.java").path, contents: Data())
+
+        // 2. Directory with sibling file: parentWithFile/sub/Leaf.java should NOT fold `parentWithFile` with `sub`
+        let subDir = tempRoot.appendingPathComponent("parentWithFile/sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: tempRoot.appendingPathComponent("parentWithFile/README.md").path, contents: Data())
+        FileManager.default.createFile(atPath: subDir.appendingPathComponent("Leaf.java").path, contents: Data())
+
+        // 3. Empty leaf & single empty dir
+        try FileManager.default.createDirectory(at: tempRoot.appendingPathComponent("emptySingle", isDirectory: true), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tempRoot.appendingPathComponent("emptyA/emptyB", isDirectory: true), withIntermediateDirectories: true)
+
+        let root = FileTreeNode(rootURL: tempRoot, compactMiddlePackages: true)
+        root.expand()
+        let names = root.children.map(\.name)
+        XCTAssertEqual(Set(names), Set(["a.b.c", "emptyA.emptyB", "emptySingle", "parentWithFile"]))
+
+        let withFile = try XCTUnwrap(root.children.first(where: { $0.name == "parentWithFile" }))
+        XCTAssertFalse(withFile.isCompacted)
+        withFile.expand()
+        XCTAssertEqual(withFile.children.map(\.name), ["sub", "README.md"])
+
+        let emptySingle = try XCTUnwrap(root.children.first(where: { $0.name == "emptySingle" }))
+        XCTAssertFalse(emptySingle.isCompacted)
+
+        // Turning off Compact Middle Packages restores level-by-level traversal.
+        let uncompacted = FileTreeNode(rootURL: tempRoot, compactMiddlePackages: false)
+        uncompacted.expand()
+        XCTAssertTrue(uncompacted.children.contains(where: { $0.name == "a" && !$0.isCompacted }))
+    }
+
+    func testCompactMiddlePackagesProtectsDepthAndSymlinkCyclesAndPersistsPreference() throws {
+        // 40-level nested chain stops at maxCompactionDepth (32)
+        var deepURL = tempRoot!
+        for i in 1...40 {
+            deepURL = deepURL.appendingPathComponent("d\(i)", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: deepURL, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: deepURL.appendingPathComponent("End.java").path, contents: Data())
+
+        let loader = FileTreeLoader(compactMiddlePackages: true)
+        let firstLevel = try loader.loadChildren(of: tempRoot)
+        let deepEntry = try XCTUnwrap(firstLevel.first)
+        XCTAssertEqual(deepEntry.representedURLs.count, FileTreeLoader.maxCompactionDepth)
+        let nextLevel = try loader.loadChildren(of: deepEntry.url)
+        XCTAssertEqual(nextLevel.first?.representedURLs.count, 40 - FileTreeLoader.maxCompactionDepth)
+
+        // Symlink loop protection: loopRoot/sub/back -> loopRoot
+        let loopRoot = tempRoot.appendingPathComponent("loopCase/sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: loopRoot, withIntermediateDirectories: true)
+        let loopLink = loopRoot.appendingPathComponent("back")
+        try FileManager.default.createSymbolicLink(
+            at: loopLink,
+            withDestinationURL: tempRoot.appendingPathComponent("loopCase", isDirectory: true)
+        )
+        let loopChildren = try loader.loadChildren(of: tempRoot.appendingPathComponent("loopCase", isDirectory: true))
+        XCTAssertEqual(loopChildren.count, 1)
+        XCTAssertEqual(loopChildren[0].representedURLs.count, 1)
+
+        // CompactMiddlePackagesStore defaults to true and persists false/true
+        let suiteName = "CompactStore-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = CompactMiddlePackagesStore(key: "test.compact")
+        XCTAssertTrue(store.load(from: defaults))
+        store.save(false, to: defaults)
+        XCTAssertFalse(store.load(from: defaults))
+    }
+
+    @MainActor
+    func testRevealNodePenetratesCompactedPackagesAndPreservesExpandedStateAcrossReloads() throws {
+        let pkgDir = tempRoot.appendingPathComponent("src/main/java/org/example/agent/config", isDirectory: true)
+        try FileManager.default.createDirectory(at: pkgDir, withIntermediateDirectories: true)
+        let targetFile = pkgDir.appendingPathComponent("AgentConfig.java")
+        FileManager.default.createFile(atPath: targetFile.path, contents: Data("class AgentConfig {}".utf8))
+
+        let compactedRoot = FileTreeNode(rootURL: tempRoot, compactMiddlePackages: true)
+        let revealedFile = compactedRoot.revealNode(for: targetFile)
+        XCTAssertEqual(revealedFile?.url, targetFile.standardizedFileURL)
+
+        let srcNode = try XCTUnwrap(compactedRoot.children.first)
+        XCTAssertEqual(srcNode.name, "src/main/java")
+        XCTAssertTrue(srcNode.isExpanded)
+
+        let pkgNode = try XCTUnwrap(srcNode.children.first)
+        XCTAssertEqual(pkgNode.name, "org.example.agent.config")
+        XCTAssertTrue(pkgNode.isExpanded)
+
+        // Revealing an intermediate folder URL resolves to the compacted node owning it.
+        let intermediateDir = tempRoot.appendingPathComponent("src/main/java/org/example", isDirectory: true)
+        XCTAssertEqual(compactedRoot.revealNode(for: intermediateDir)?.url, pkgNode.url)
+
+        // Collect expanded URLs and restore into uncompacted tree.
+        let expanded = compactedRoot.collectExpandedURLs()
+        let uncompactedRoot = FileTreeNode(rootURL: tempRoot, compactMiddlePackages: false)
+        uncompactedRoot.expand()
+        uncompactedRoot.restoreExpandedURLs(expanded)
+        let restoredFile = uncompactedRoot.revealNode(for: targetFile)
+        XCTAssertEqual(restoredFile?.url, targetFile.standardizedFileURL)
     }
 }

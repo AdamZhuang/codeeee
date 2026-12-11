@@ -42,6 +42,7 @@ public final class WorkspaceViewModel {
     public private(set) var lastLightThemeID: AppThemeID = .intellijLight
     public var systemIsDark: Bool = true
     private let themeStore = ThemePreferenceStore()
+    private let compactPackagesStore = CompactMiddlePackagesStore()
     private static let lastDarkThemeDefaultsKey = "CodeViewer.LastDarkTheme"
     private static let lastLightThemeDefaultsKey = "CodeViewer.LastLightTheme"
 
@@ -74,8 +75,17 @@ public final class WorkspaceViewModel {
     public var isGoToLineSheetPresented: Bool = false
     public var showIgnoredDirectories: Bool = false {
         didSet {
-            if let project {
-                reloadProjectTree(rootURL: project.rootURL)
+            if project != nil {
+                reloadProjectTree(preserveExpandedState: true)
+            }
+        }
+    }
+
+    public var compactMiddlePackages: Bool {
+        didSet {
+            compactPackagesStore.save(compactMiddlePackages)
+            if project != nil {
+                reloadProjectTree(preserveExpandedState: true)
             }
         }
     }
@@ -107,6 +117,7 @@ public final class WorkspaceViewModel {
     public init() {
         let loadedPreference = themeStore.load()
         self.themePreference = loadedPreference
+        self.compactMiddlePackages = compactPackagesStore.load()
         if let rawDark = UserDefaults.standard.string(forKey: Self.lastDarkThemeDefaultsKey),
            let darkID = AppThemeID(rawValue: rawDark), darkID.isDark {
             self.lastDarkThemeID = darkID
@@ -218,16 +229,27 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func reloadProjectTree(rootURL: URL? = nil) {
+    public func reloadProjectTree(rootURL: URL? = nil, preserveExpandedState: Bool = false) {
         let targetURL = rootURL ?? project?.rootURL
         guard let targetURL else { return }
 
+        let previouslyExpanded = preserveExpandedState ? (rootNode?.collectExpandedURLs() ?? []) : []
         let filter = showIgnoredDirectories
-            ? FileTreeFilter(ignoredDirectoryNames: [], ignoredFileNames: [".DS_Store"])
+            ? FileTreeFilter(ignoredDirectoryNames: [], ignoredFileNames: [".DS_Store"], ignoredFileExtensions: [])
             : FileTreeFilter()
 
-        let root = FileTreeNode(rootURL: targetURL, filter: filter)
+        let root = FileTreeNode(
+            rootURL: targetURL,
+            filter: filter,
+            compactMiddlePackages: compactMiddlePackages
+        )
         root.expand()
+        if !previouslyExpanded.isEmpty {
+            root.restoreExpandedURLs(previouslyExpanded)
+        }
+        if let selectedTreeURL {
+            root.revealNode(for: selectedTreeURL)
+        }
         self.rootNode = root
     }
 

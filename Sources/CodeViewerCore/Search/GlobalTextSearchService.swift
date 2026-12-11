@@ -127,7 +127,8 @@ public struct GlobalTextSearchService: Sendable {
             "--column",
             "--max-filesize", "2M",
             "--max-count", "100",
-            "--glob", "!.git/"
+            "--glob", "!.git/",
+            "--glob", "!*.class"
         ]
         args.append(options.isCaseSensitive ? "--case-sensitive" : "--smart-case")
         if !options.isRegex {

@@ -176,7 +176,8 @@ public enum ProjectFileIndexBuilder {
             "--glob", "!.settings/",
             "--glob", "!.classpath",
             "--glob", "!.project",
-            "--glob", "!.factorypath"
+            "--glob", "!.factorypath",
+            "--glob", "!*.class"
         ]
         process.currentDirectoryURL = rootURL
 

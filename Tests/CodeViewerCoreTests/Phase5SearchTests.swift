@@ -82,6 +82,18 @@ final class Phase5SearchTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        try "compiled needleToken class".write(
+            to: srcDir.appendingPathComponent("OrderRepo.class"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let indexedSwift = ProjectFileIndexBuilder.enumerateFilesWithSwift(rootURL: tempRoot)
+        XCTAssertFalse(indexedSwift.contains { $0.fileName == "OrderRepo.class" })
+        if let rgURL = RipgrepLocator().locate(),
+           let indexedRG = ProjectFileIndexBuilder.enumerateFilesWithRipgrep(rgURL: rgURL, rootURL: tempRoot) {
+            XCTAssertFalse(indexedRG.contains { $0.fileName == "OrderRepo.class" })
+        }
 
         let service = GlobalTextSearchService()
 

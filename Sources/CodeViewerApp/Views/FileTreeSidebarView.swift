@@ -20,6 +20,7 @@ public struct FileTreeSidebarView: View {
                         FileTreeRowView(
                             node: rootNode,
                             depth: 0,
+                            projectRootPath: viewModel.project?.rootURL.standardizedFileURL.path,
                             selectedURL: viewModel.selectedTreeURL,
                             palette: palette,
                             onSelectFile: { url in
@@ -29,6 +30,7 @@ public struct FileTreeSidebarView: View {
                     }
                     .padding(.vertical, 6)
                     .padding(.horizontal, 4)
+                    .animation(.easeOut(duration: 0.14), value: viewModel.compactMiddlePackages)
                 }
             } else {
                 VStack(spacing: 10) {
@@ -85,6 +87,18 @@ public struct FileTreeSidebarView: View {
 
             if viewModel.project != nil {
                 Button {
+                    viewModel.compactMiddlePackages.toggle()
+                } label: {
+                    Image(systemName: viewModel.compactMiddlePackages ? "square.stack.3d.up.fill" : "square.stack.3d.up")
+                        .font(.system(size: 11))
+                        .foregroundStyle(viewModel.compactMiddlePackages ? palette.accent : palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help(viewModel.compactMiddlePackages
+                    ? "Compact Middle Packages: On (click to expand directories level by level)"
+                    : "Compact Middle Packages: Off (click to fold single-child package chains like a.b.c)")
+
+                Button {
                     viewModel.showIgnoredDirectories.toggle()
                 } label: {
                     Image(systemName: viewModel.showIgnoredDirectories ? "eye" : "eye.slash")
@@ -93,8 +107,8 @@ public struct FileTreeSidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(viewModel.showIgnoredDirectories
-                    ? "Hide .git / target / build / node_modules / JDT LS metadata"
-                    : "Show hidden build & JDT LS directories (.settings, .classpath, .project)")
+                    ? "Hide .git / target / build / node_modules / JDT LS metadata / *.class"
+                    : "Show hidden files & directories (.settings, .classpath, .project, *.class)")
 
                 Button {
                     viewModel.reloadProjectTree()
@@ -115,12 +129,34 @@ public struct FileTreeSidebarView: View {
 private struct FileTreeRowView: View {
     @Bindable var node: FileTreeNode
     let depth: Int
+    let projectRootPath: String?
     let selectedURL: URL?
     let palette: ThemePalette
     let onSelectFile: (URL) -> Void
 
     private var isSelected: Bool {
         selectedURL?.standardizedFileURL == node.url.standardizedFileURL
+    }
+
+    private var tooltipText: String {
+        let fullPath = node.url.standardizedFileURL.path
+        let relative: String
+        if let rootPath = projectRootPath {
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            if fullPath.hasPrefix(prefix) {
+                relative = String(fullPath.dropFirst(prefix.count))
+            } else if fullPath == rootPath {
+                relative = node.name
+            } else {
+                relative = fullPath
+            }
+        } else {
+            relative = fullPath
+        }
+        if node.isCompacted && relative != node.name {
+            return "\(node.name) — \(relative)"
+        }
+        return relative
     }
 
     var body: some View {
@@ -157,6 +193,7 @@ private struct FileTreeRowView: View {
                     .fill(isSelected ? palette.selectionFill : Color.clear)
             )
             .contentShape(Rectangle())
+            .help(tooltipText)
             .onTapGesture {
                 if node.isDirectory {
                     node.toggleExpanded()
@@ -170,6 +207,7 @@ private struct FileTreeRowView: View {
                     FileTreeRowView(
                         node: child,
                         depth: depth + 1,
+                        projectRootPath: projectRootPath,
                         selectedURL: selectedURL,
                         palette: palette,
                         onSelectFile: onSelectFile
@@ -181,6 +219,9 @@ private struct FileTreeRowView: View {
 
     private var iconName: String {
         if node.isDirectory {
+            if node.isPackageCompacted {
+                return node.isExpanded ? "cube.fill" : "cube"
+            }
             return node.isExpanded ? "folder.fill" : "folder"
         }
         let lower = node.name.lowercased()
