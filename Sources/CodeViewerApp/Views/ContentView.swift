@@ -1,10 +1,12 @@
 import AppKit
 import CodeViewerCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct ContentView: View {
     @Bindable var viewModel: WorkspaceViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isDropTargeted = false
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -12,7 +14,62 @@ public struct ContentView: View {
 
     public var body: some View {
         let palette = viewModel.activePalette
+        ZStack {
+            if viewModel.sessions.isEmpty {
+                WelcomeView(viewModel: viewModel)
+                    .transition(.opacity)
+            } else {
+                workspaceBody(palette: palette)
+                    .transition(.opacity)
+            }
+
+            if isDropTargeted {
+                dropOverlay(palette: palette)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: viewModel.sessions.isEmpty)
+        .background(palette.windowBackground)
+        .background(
+            WindowAppearanceBridge(
+                appearance: viewModel.resolvedWindowAppearance,
+                backgroundColor: palette.chromeNSColor
+            )
+            .frame(width: 0, height: 0)
+        )
+        .overlay {
+            if viewModel.globalSearch.isPresented {
+                GlobalSearchModalView(viewModel: viewModel)
+                    .transition(.opacity.combined(with: .offset(y: -8)))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: viewModel.globalSearch.isPresented)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleFolderDrop(providers: providers)
+        }
+        .onAppear {
+            viewModel.updateSystemColorScheme(colorScheme)
+        }
+        .onChange(of: colorScheme) { _, newValue in
+            viewModel.updateSystemColorScheme(newValue)
+        }
+        .navigationTitle(windowTitle)
+        .sheet(isPresented: $viewModel.isGoToLineSheetPresented) {
+            GoToLineSheet(
+                isPresented: $viewModel.isGoToLineSheetPresented,
+                currentLine: viewModel.activeTab?.cursorLine ?? 1,
+                onJump: { line, column in
+                    viewModel.jumpToLine(line, column: column)
+                }
+            )
+        }
+    }
+
+    private func workspaceBody(palette: ThemePalette) -> some View {
         VStack(spacing: 0) {
+            MainToolbarView(viewModel: viewModel)
+            palette.border.frame(height: 1)
+
             HSplitView {
                 FileTreeSidebarView(viewModel: viewModel)
                     .frame(minWidth: 220, idealWidth: 270, maxWidth: 420)
@@ -74,37 +131,49 @@ public struct ContentView: View {
             palette.border.frame(height: 1)
             StatusBarView(viewModel: viewModel)
         }
-        .background(palette.windowBackground)
-        .background(
-            WindowAppearanceBridge(
-                appearance: viewModel.resolvedWindowAppearance,
-                backgroundColor: palette.chromeNSColor
+    }
+
+    private func dropOverlay(palette: ThemePalette) -> some View {
+        ZStack {
+            palette.windowBackground.opacity(0.65)
+            VStack(spacing: 10) {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 36, weight: .medium))
+                    .foregroundStyle(palette.accent)
+                Text("Drop Folder to Open in Window")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+            }
+            .padding(28)
+            .background(palette.elevatedBackground.opacity(0.96), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(palette.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
             )
-            .frame(width: 0, height: 0)
-        )
-        .overlay {
-            if viewModel.globalSearch.isPresented {
-                GlobalSearchModalView(viewModel: viewModel)
-                    .transition(.opacity.combined(with: .offset(y: -8)))
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func handleFolderDrop(providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            accepted = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let droppedURL: URL?
+                if let data = item as? Data {
+                    droppedURL = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let url = item as? URL {
+                    droppedURL = url
+                } else {
+                    droppedURL = nil
+                }
+                guard let droppedURL else { return }
+                Task { @MainActor in
+                    _ = viewModel.handleDroppedFolderURLs([droppedURL])
+                }
             }
         }
-        .animation(.easeOut(duration: 0.16), value: viewModel.globalSearch.isPresented)
-        .onAppear {
-            viewModel.updateSystemColorScheme(colorScheme)
-        }
-        .onChange(of: colorScheme) { _, newValue in
-            viewModel.updateSystemColorScheme(newValue)
-        }
-        .navigationTitle(windowTitle)
-        .sheet(isPresented: $viewModel.isGoToLineSheetPresented) {
-            GoToLineSheet(
-                isPresented: $viewModel.isGoToLineSheetPresented,
-                currentLine: viewModel.activeTab?.cursorLine ?? 1,
-                onJump: { line, column in
-                    viewModel.jumpToLine(line, column: column)
-                }
-            )
-        }
+        return accepted
     }
 
     private var popupStateBinding: Binding<SymbolPopupState>? {
@@ -129,11 +198,11 @@ public struct ContentView: View {
         case (let project?, let file?):
             return "\(file) — \(project)"
         case (let project?, nil):
-            return "\(project) — Java Code Viewer"
+            return "\(project) — CodeViewer"
         case (nil, let file?):
             return file
         case (nil, nil):
-            return "Java Code Viewer"
+            return "CodeViewer"
         }
     }
 }

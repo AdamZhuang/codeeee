@@ -48,10 +48,14 @@ if [[ -d "$RESOURCE_BUNDLE_PATH" ]]; then
   cp -R "$RESOURCE_BUNDLE_PATH" "$RESOURCES_DIR/CodeViewer_CodeViewerApp.bundle"
 fi
 
-# Bundle AppIcon.icns if present
+# Bundle AppIcon.icns and AppIcon-1024.png if present
 ICON_SOURCE="$ROOT_DIR/Assets/AppIcon.icns"
 if [[ -f "$ICON_SOURCE" ]]; then
   cp "$ICON_SOURCE" "$RESOURCES_DIR/AppIcon.icns"
+fi
+ICON_PNG_SOURCE="$ROOT_DIR/Assets/AppIcon-1024.png"
+if [[ -f "$ICON_PNG_SOURCE" ]]; then
+  cp "$ICON_PNG_SOURCE" "$RESOURCES_DIR/AppIcon-1024.png"
 fi
 
 # Bundle ripgrep if cached locally so CodeViewer.app works standalone

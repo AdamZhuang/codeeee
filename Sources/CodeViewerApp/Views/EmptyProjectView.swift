@@ -47,12 +47,12 @@ public struct EmptyProjectView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                shortcutRow("Open Project", IDEAShortcut.openProject.displayKeyCombo)
-                shortcutRow("Find in Current File", IDEAShortcut.findInFile.displayKeyCombo)
-                shortcutRow("Find in Files / Search Files", "\(IDEAShortcut.globalSearch.displayKeyCombo)  \(IDEAShortcut.searchFiles.displayKeyCombo)")
-                shortcutRow("Back / Forward", "\(IDEAShortcut.navigateBack.displayKeyCombo)  \(IDEAShortcut.navigateForward.displayKeyCombo)")
-                shortcutRow("Go to Declaration / Usages", "\(IDEAShortcut.goToDeclaration.displayKeyCombo)  \(IDEAShortcut.findUsages.displayKeyCombo)")
-                shortcutRow("Implementations / Super", "\(IDEAShortcut.goToImplementation.displayKeyCombo)  \(IDEAShortcut.goToSuperMethod.displayKeyCombo)")
+                shortcutRow("Find in Files", keys: [IDEAShortcut.globalSearch.displayKeyCombo], palette: palette)
+                shortcutRow("Search Files", keys: [IDEAShortcut.searchFiles.displayKeyCombo, "Double ⇧"], palette: palette)
+                shortcutRow("Find in Current File", keys: [IDEAShortcut.findInFile.displayKeyCombo], palette: palette)
+                shortcutRow("Back / Forward", keys: [IDEAShortcut.navigateBack.displayKeyCombo, IDEAShortcut.navigateForward.displayKeyCombo], palette: palette)
+                shortcutRow("Go to Declaration / Usages", keys: [IDEAShortcut.goToDeclaration.displayKeyCombo, IDEAShortcut.findUsages.displayKeyCombo], palette: palette)
+                shortcutRow("Implementations / Super", keys: [IDEAShortcut.goToImplementation.displayKeyCombo, IDEAShortcut.goToSuperMethod.displayKeyCombo], palette: palette)
             }
             .padding(14)
             .background(palette.elevatedBackground, in: RoundedRectangle(cornerRadius: 8))
@@ -65,23 +65,18 @@ public struct EmptyProjectView: View {
         .background(palette.editorBackground)
     }
 
-    private func shortcutRow(_ label: String, _ shortcut: String) -> some View {
+    private func shortcutRow(_ label: String, keys: [String], palette: ThemePalette) -> some View {
         HStack {
             Text(label)
                 .font(.system(size: 12))
                 .foregroundStyle(palette.secondaryText)
             Spacer(minLength: 24)
-            Text(shortcut)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(palette.primaryText)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(palette.windowBackground, in: RoundedRectangle(cornerRadius: 4))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(palette.border, lineWidth: 0.75)
-                )
+            HStack(spacing: 4) {
+                ForEach(keys, id: \.self) { key in
+                    KeycapBadgeView(key, palette: palette)
+                }
+            }
         }
-        .frame(width: 320)
+        .frame(width: 340)
     }
 }

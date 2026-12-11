@@ -18,23 +18,66 @@ public struct IndexingNoticeState: Equatable, Sendable {
 @Observable
 @MainActor
 public final class WorkspaceViewModel {
-    public private(set) var project: JavaProjectInfo?
-    public private(set) var rootNode: FileTreeNode?
-    public var selectedTreeURL: URL?
+    public let sessionCoordinator = MultiProjectSessionCoordinator()
+    public let recentProjectsStore = RecentProjectsStore()
 
-    public private(set) var tabs: [DocumentTab] = []
-    public private(set) var activeTabID: String?
-    public private(set) var navigationHistory = NavigationHistory()
+    public var sessions: [ProjectWorkspaceSession] { sessionCoordinator.sessions }
+    public var activeSessionID: String? { sessionCoordinator.activeSessionID }
+    public var activeSession: ProjectWorkspaceSession? { sessionCoordinator.activeSession }
+
+    public private(set) var recentProjects: [RecentProjectEntry] = []
+    public var recentUnopenedProjects: [RecentProjectEntry] {
+        let openPaths = Set(sessions.map(\.id))
+        return recentProjects.filter { !openPaths.contains($0.rootPath) }
+    }
+
+    public var project: JavaProjectInfo? {
+        sessionCoordinator.activeSession?.project
+    }
+
+    public var rootNode: FileTreeNode? {
+        get { sessionCoordinator.activeSession?.rootNode }
+        set { sessionCoordinator.activeSession?.rootNode = newValue }
+    }
+
+    public var selectedTreeURL: URL? {
+        get { sessionCoordinator.activeSession?.selectedTreeURL }
+        set { sessionCoordinator.activeSession?.selectedTreeURL = newValue }
+    }
+
+    public var tabs: [DocumentTab] {
+        get { sessionCoordinator.activeSession?.tabs ?? [] }
+        set { sessionCoordinator.activeSession?.tabs = newValue }
+    }
+
+    public var activeTabID: String? {
+        get { sessionCoordinator.activeSession?.activeTabID }
+        set { sessionCoordinator.activeSession?.activeTabID = newValue }
+    }
+
+    public var navigationHistory: NavigationHistory {
+        get { sessionCoordinator.activeSession?.navigationHistory ?? NavigationHistory() }
+        set { sessionCoordinator.activeSession?.navigationHistory = newValue }
+    }
 
     public private(set) var lastCursorAnchor: EditorAnchorRect?
     public private(set) var lastClickEvent: EditorClickEvent?
     public private(set) var statusBannerMessage: String?
-    public private(set) var jdtlsStatus: JDTLSServiceStatus = .stopped
+
+    public var jdtlsStatus: JDTLSServiceStatus {
+        get { sessionCoordinator.activeSession?.jdtlsStatus ?? .stopped }
+        set { sessionCoordinator.activeSession?.jdtlsStatus = newValue }
+    }
+
     public private(set) var isNavigatingDefinition: Bool = false
     public var symbolPopupState: SymbolPopupState?
     public var indexingNotice: IndexingNoticeState?
     public var globalSearch = GlobalSearchState()
-    public private(set) var indexedFiles: [IndexedFileEntry] = []
+
+    public var indexedFiles: [IndexedFileEntry] {
+        get { sessionCoordinator.activeSession?.indexedFiles ?? [] }
+        set { sessionCoordinator.activeSession?.indexedFiles = newValue }
+    }
     public var indexedFileCount: Int { indexedFiles.count }
 
     public private(set) var themePreference: ThemePreference
@@ -99,12 +142,10 @@ public final class WorkspaceViewModel {
     private let keyMonitorToken = EventMonitorToken()
     private let flagsMonitorToken = EventMonitorToken()
 
-    private var jdtlsService: JDTLSService?
-    private var jdtlsLifecycleTask: Task<Void, Never>?
     private var activeNavigationTask: Task<Void, Never>?
-    private var fileIndexTask: Task<Void, Never>?
     private var globalSearchTask: Task<Void, Never>?
-    private var attachedSourcesStore: AttachedSourcesStore?
+    private var jdtlsService: JDTLSService? { sessionCoordinator.activeSession?.jdtlsService }
+    private var attachedSourcesStore: AttachedSourcesStore? { sessionCoordinator.activeSession?.attachedSourcesStore }
     private let textSearchService = GlobalTextSearchService()
 
     private var lastShiftReleaseTime: TimeInterval?
@@ -121,6 +162,7 @@ public final class WorkspaceViewModel {
         self.themePreference = loadedPreference
         self.sidebarViewMode = sidebarViewModeStore.load()
         self.compactMiddlePackages = compactPackagesStore.load()
+        self.recentProjects = recentProjectsStore.load()
         if let rawDark = UserDefaults.standard.string(forKey: Self.lastDarkThemeDefaultsKey),
            let darkID = AppThemeID(rawValue: rawDark), darkID.isDark {
             self.lastDarkThemeID = darkID
@@ -210,26 +252,180 @@ public final class WorkspaceViewModel {
     public func openProject(at url: URL) {
         do {
             let detected = try JavaProjectDetector().detect(at: url)
-            self.project = detected
-            self.tabs.removeAll()
-            self.activeTabID = nil
-            self.selectedTreeURL = nil
-            self.navigationHistory.reset()
-            self.lastCursorAnchor = nil
-            self.lastClickEvent = nil
-            self.symbolPopupState = nil
-            self.globalSearch.isPresented = false
-            self.indexedFiles = []
-            self.editorController.clearDocument()
-            self.attachedSourcesStore = AttachedSourcesStore(projectRootURL: detected.rootURL)
+            let previousSessionID = activeSessionID
+            if previousSessionID != detected.rootURL.standardizedFileURL.path {
+                syncCurrentTabIntoHistory()
+            }
 
+            let openResult = sessionCoordinator.openOrActivate(project: detected)
+            recentProjects = recentProjectsStore.record(detected)
+
+            clearTransientOverlays()
+
+            guard let session = sessionCoordinator.session(for: openResult.sessionID) else {
+                return
+            }
+
+            if !openResult.didCreateNewSession {
+                restoreActiveTabIntoEditor(for: session)
+                showBanner("Switched to \(detected.name)")
+                return
+            }
+
+            editorController.clearDocument()
             reloadProjectTree(rootURL: detected.rootURL)
-            rebuildFileIndex(for: detected.rootURL)
+            rebuildFileIndex(for: session)
             showBanner("Opened \(detected.name) (\(detected.buildSystem.displayTitle))")
-            startJDTLS(for: detected.rootURL)
+            startJDTLS(for: session)
         } catch {
             showBanner(error.localizedDescription)
         }
+    }
+
+    public func switchToSession(id sessionID: String) {
+        guard sessionID != activeSessionID,
+              sessionCoordinator.session(for: sessionID) != nil
+        else {
+            return
+        }
+        syncCurrentTabIntoHistory()
+        clearTransientOverlays()
+        guard let target = sessionCoordinator.switchToSession(id: sessionID) else { return }
+        restoreActiveTabIntoEditor(for: target)
+    }
+
+    public func switchToNextProject() {
+        guard let nextID = sessionCoordinator.nextSessionID(delta: 1) else { return }
+        switchToSession(id: nextID)
+    }
+
+    public func switchToPreviousProject() {
+        guard let prevID = sessionCoordinator.nextSessionID(delta: -1) else { return }
+        switchToSession(id: prevID)
+    }
+
+    public func closeActiveProject() {
+        guard let activeSessionID else { return }
+        closeProjectSession(id: activeSessionID)
+    }
+
+    public func closeProjectSession(id sessionID: String) {
+        let wasActive = (activeSessionID == sessionID)
+        if wasActive {
+            clearTransientOverlays()
+        }
+
+        guard let (closedSession, closeResult) = sessionCoordinator.closeSession(id: sessionID) else {
+            return
+        }
+
+        closedSession.fileIndexTask?.cancel()
+        closedSession.jdtlsLifecycleTask?.cancel()
+        if let service = closedSession.jdtlsService {
+            closedSession.jdtlsService = nil
+            Task {
+                await service.shutdown()
+            }
+        }
+
+        guard wasActive else {
+            showBanner("Closed \(closedSession.project.name)")
+            return
+        }
+
+        if let nextID = closeResult.nextActiveSessionID,
+           let nextSession = sessionCoordinator.session(for: nextID) {
+            restoreActiveTabIntoEditor(for: nextSession)
+            showBanner("Closed \(closedSession.project.name)")
+        } else {
+            editorController.clearDocument()
+            statusBannerMessage = nil
+        }
+    }
+
+    public func removeRecentProject(path: String) {
+        recentProjects = recentProjectsStore.remove(path: path)
+    }
+
+    public func pruneInvalidRecentProjects() {
+        recentProjects = recentProjectsStore.pruneMissing()
+    }
+
+    public func clearRecentProjects() {
+        recentProjectsStore.clear()
+        recentProjects = []
+    }
+
+    public func openRecentProject(_ entry: RecentProjectEntry) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: entry.rootPath, isDirectory: &isDir), isDir.boolValue else {
+            showBanner("Folder not found: \(entry.abbreviatedPath())")
+            return
+        }
+        openProject(at: entry.rootURL)
+    }
+
+    public func handleDroppedFolderURLs(_ urls: [URL]) -> Bool {
+        let fm = FileManager.default
+        for url in urls {
+            let standardized = url.standardizedFileURL
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: standardized.path, isDirectory: &isDir) {
+                let targetDir = isDir.boolValue ? standardized : standardized.deletingLastPathComponent()
+                openProject(at: targetDir)
+                return true
+            }
+        }
+        return false
+    }
+
+    public func shutdownAllSessions() async {
+        var services: [JDTLSService] = []
+        for session in sessions {
+            session.fileIndexTask?.cancel()
+            session.jdtlsLifecycleTask?.cancel()
+            if let service = session.jdtlsService {
+                session.jdtlsService = nil
+                services.append(service)
+            }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for service in services {
+                group.addTask {
+                    await service.shutdown()
+                }
+            }
+        }
+    }
+
+    private func restoreActiveTabIntoEditor(for session: ProjectWorkspaceSession) {
+        if let activeTab = session.activeTab {
+            if let url = activeTab.fileURL {
+                session.selectedTreeURL = url
+                session.rootNode?.revealNode(for: url)
+            }
+            activateTab(
+                activeTab,
+                line: activeTab.cursorLine,
+                column: activeTab.cursorColumn,
+                scrollTop: activeTab.scrollTop
+            )
+        } else {
+            editorController.clearDocument()
+        }
+    }
+
+    private func clearTransientOverlays() {
+        activeNavigationTask?.cancel()
+        globalSearchTask?.cancel()
+        indexingNoticeClearTask?.cancel()
+        isNavigatingDefinition = false
+        symbolPopupState = nil
+        indexingNotice = nil
+        globalSearch.isPresented = false
+        globalSearch.isSearching = false
+        lastCursorAnchor = nil
+        lastClickEvent = nil
     }
 
     public func reloadProjectTree(rootURL: URL? = nil, preserveExpandedState: Bool = false) {
@@ -839,13 +1035,17 @@ public final class WorkspaceViewModel {
         }
     }
 
-    private func rebuildFileIndex(for rootURL: URL) {
-        fileIndexTask?.cancel()
-        fileIndexTask = Task { @MainActor [weak self] in
+    private func rebuildFileIndex(for session: ProjectWorkspaceSession) {
+        session.fileIndexTask?.cancel()
+        let rootURL = session.project.rootURL
+        let sessionID = session.id
+        session.fileIndexTask = Task { @MainActor [weak self, weak session] in
             let entries = await ProjectFileIndexBuilder.buildIndex(rootURL: rootURL)
-            guard !Task.isCancelled, let self else { return }
-            self.indexedFiles = entries
-            if self.globalSearch.isPresented && self.globalSearch.activeTab == .files {
+            guard !Task.isCancelled, let self, let session else { return }
+            session.indexedFiles = entries
+            if self.activeSessionID == sessionID,
+               self.globalSearch.isPresented,
+               self.globalSearch.activeTab == .files {
                 self.globalSearch.fileMatches = FuzzyFileMatcher.search(
                     query: self.globalSearch.query,
                     in: entries,
@@ -1203,44 +1403,49 @@ public final class WorkspaceViewModel {
         return String(utf16CodeUnits: Array(utf16[start...end]), count: end - start + 1)
     }
 
-    private func startJDTLS(for rootURL: URL) {
-        jdtlsLifecycleTask?.cancel()
-        let previousService = jdtlsService
+    private func startJDTLS(for session: ProjectWorkspaceSession) {
+        session.jdtlsLifecycleTask?.cancel()
+        let previousService = session.jdtlsService
+        let rootURL = session.project.rootURL
         let service = JDTLSService(
-            onStatusChange: { [weak self] status in
-                Task { @MainActor [weak self] in
-                    self?.handleJDTLSStatusChange(status)
+            onStatusChange: { [weak self, weak session] status in
+                Task { @MainActor [weak self, weak session] in
+                    guard let self, let session else { return }
+                    self.handleJDTLSStatusChange(status, for: session)
                 }
             }
         )
-        self.jdtlsService = service
-        self.jdtlsStatus = .starting
+        session.jdtlsService = service
+        session.jdtlsStatus = .starting
 
-        jdtlsLifecycleTask = Task {
+        session.jdtlsLifecycleTask = Task {
             if let previousService {
                 await previousService.shutdown()
             }
             guard !Task.isCancelled else { return }
             await service.start(projectRootURL: rootURL)
             guard !Task.isCancelled else { return }
-            await syncOpenedTabsToJDTLS(service: service)
+            await syncOpenedTabsToJDTLS(service: service, tabs: session.tabs)
         }
     }
 
-    private func handleJDTLSStatusChange(_ status: JDTLSServiceStatus) {
-        jdtlsStatus = status
+    private func handleJDTLSStatusChange(_ status: JDTLSServiceStatus, for session: ProjectWorkspaceSession) {
+        session.jdtlsStatus = status
         if status.isReady {
-            indexingNoticeClearTask?.cancel()
-            indexingNotice = nil
-            if let service = jdtlsService {
+            if activeSessionID == session.id {
+                indexingNoticeClearTask?.cancel()
+                indexingNotice = nil
+            }
+            if let service = session.jdtlsService {
+                let tabsSnapshot = session.tabs
                 Task {
-                    await syncOpenedTabsToJDTLS(service: service)
+                    await syncOpenedTabsToJDTLS(service: service, tabs: tabsSnapshot)
                 }
             }
         }
     }
 
-    private func syncOpenedTabsToJDTLS(service: JDTLSService) async {
+    private func syncOpenedTabsToJDTLS(service: JDTLSService, tabs: [DocumentTab]) async {
         for tab in tabs {
             await service.didOpenDocument(uri: tab.uri, languageID: tab.language, text: tab.content)
         }

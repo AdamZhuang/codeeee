@@ -2,7 +2,11 @@ import AppKit
 import CodeViewerCore
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onShouldTerminate: (() async -> Void)?
+    private var didStartCleanupBeforeTerminate = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Apply persisted theme appearance immediately before first frame paints.
         let preference = ThemePreferenceStore().load()
@@ -17,6 +21,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !didStartCleanupBeforeTerminate, let onShouldTerminate else {
+            return .terminateNow
+        }
+        didStartCleanupBeforeTerminate = true
+        Task { @MainActor in
+            await onShouldTerminate()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 @main
@@ -30,6 +46,9 @@ struct CodeViewerApp: App {
                 .frame(minWidth: 920, minHeight: 620)
                 .preferredColorScheme(viewModel.preferredColorScheme)
                 .onAppear {
+                    appDelegate.onShouldTerminate = {
+                        await viewModel.shutdownAllSessions()
+                    }
                     openInitialCLIProjectIfProvided()
                 }
         }
@@ -39,6 +58,13 @@ struct CodeViewerApp: App {
                     viewModel.openProjectPanel()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("Close Project") {
+                    viewModel.closeActiveProject()
+                }
+                .disabled(viewModel.activeSession == nil)
+
+                Divider()
 
                 Button("Close Tab") {
                     viewModel.closeActiveTab()
@@ -145,6 +171,18 @@ struct CodeViewerApp: App {
                 }
                 .keyboardShortcut("]", modifiers: .command)
                 .disabled(!viewModel.navigationHistory.canGoForward)
+
+                Button("Previous Open Project") {
+                    viewModel.switchToPreviousProject()
+                }
+                .keyboardShortcut("[", modifiers: [.command, .option])
+                .disabled(viewModel.sessions.count <= 1)
+
+                Button("Next Open Project") {
+                    viewModel.switchToNextProject()
+                }
+                .keyboardShortcut("]", modifiers: [.command, .option])
+                .disabled(viewModel.sessions.count <= 1)
 
                 Divider()
 
