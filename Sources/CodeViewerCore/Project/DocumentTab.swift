@@ -1,5 +1,56 @@
 import Foundation
 
+public enum DocumentSourceOrigin: Equatable, Sendable {
+    case workspaceFile
+    case dependencySource(archiveName: String, dependencyKey: String, attachedSourcesJarPath: String?)
+    case dependencyDecompiled(archiveName: String, dependencyKey: String)
+
+    public var isDependency: Bool {
+        switch self {
+        case .workspaceFile:
+            return false
+        case .dependencySource, .dependencyDecompiled:
+            return true
+        }
+    }
+
+    public var isDecompiled: Bool {
+        if case .dependencyDecompiled = self {
+            return true
+        }
+        return false
+    }
+
+    public var badgeLabel: String? {
+        switch self {
+        case .workspaceFile:
+            return nil
+        case .dependencySource(_, _, let attachedJarPath):
+            return attachedJarPath == nil ? "Dependency Source" : "Attached Source"
+        case .dependencyDecompiled:
+            return "Decompiled"
+        }
+    }
+
+    public var dependencyKey: String? {
+        switch self {
+        case .workspaceFile:
+            return nil
+        case .dependencySource(_, let key, _), .dependencyDecompiled(_, let key):
+            return key
+        }
+    }
+
+    public var archiveName: String? {
+        switch self {
+        case .workspaceFile:
+            return nil
+        case .dependencySource(let name, _, _), .dependencyDecompiled(let name, _):
+            return name
+        }
+    }
+}
+
 public struct DocumentTab: Identifiable, Equatable, Sendable {
     public var id: String { uri }
     public let uri: String
@@ -7,7 +58,8 @@ public struct DocumentTab: Identifiable, Equatable, Sendable {
     public let title: String
     public let subtitle: String
     public let language: String
-    public let content: String
+    public var content: String
+    public var sourceOrigin: DocumentSourceOrigin
     public var cursorLine: Int
     public var cursorColumn: Int
     public var scrollTop: Double
@@ -19,6 +71,7 @@ public struct DocumentTab: Identifiable, Equatable, Sendable {
         subtitle: String,
         language: String,
         content: String,
+        sourceOrigin: DocumentSourceOrigin = .workspaceFile,
         cursorLine: Int = 1,
         cursorColumn: Int = 1,
         scrollTop: Double = 0
@@ -29,6 +82,7 @@ public struct DocumentTab: Identifiable, Equatable, Sendable {
         self.subtitle = subtitle
         self.language = language
         self.content = content
+        self.sourceOrigin = sourceOrigin
         self.cursorLine = max(1, cursorLine)
         self.cursorColumn = max(1, cursorColumn)
         self.scrollTop = max(0, scrollTop)

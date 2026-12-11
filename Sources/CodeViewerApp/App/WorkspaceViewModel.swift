@@ -2,6 +2,7 @@ import AppKit
 import CodeViewerCore
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 @Observable
 @MainActor
@@ -17,6 +18,9 @@ public final class WorkspaceViewModel {
     public private(set) var lastCursorAnchor: EditorAnchorRect?
     public private(set) var lastClickEvent: EditorClickEvent?
     public private(set) var statusBannerMessage: String?
+    public private(set) var jdtlsStatus: JDTLSServiceStatus = .stopped
+    public private(set) var isNavigatingDefinition: Bool = false
+
     public var isGoToLineSheetPresented: Bool = false
     public var showIgnoredDirectories: Bool = false {
         didSet {
@@ -29,6 +33,11 @@ public final class WorkspaceViewModel {
     public let editorController = MonacoEditorController()
     private var bannerClearTask: Task<Void, Never>?
     private let mouseMonitorToken = MouseMonitorToken()
+
+    private var jdtlsService: JDTLSService?
+    private var jdtlsLifecycleTask: Task<Void, Never>?
+    private var activeDefinitionTask: Task<Void, Never>?
+    private var attachedSourcesStore: AttachedSourcesStore?
 
     public var activeTab: DocumentTab? {
         guard let activeTabID else { return nil }
@@ -67,9 +76,11 @@ public final class WorkspaceViewModel {
             self.lastCursorAnchor = nil
             self.lastClickEvent = nil
             self.editorController.clearDocument()
+            self.attachedSourcesStore = AttachedSourcesStore(projectRootURL: detected.rootURL)
 
             reloadProjectTree(rootURL: detected.rootURL)
             showBanner("Opened \(detected.name) (\(detected.buildSystem.displayTitle))")
+            startJDTLS(for: detected.rootURL)
         } catch {
             showBanner(error.localizedDescription)
         }
@@ -131,6 +142,7 @@ public final class WorkspaceViewModel {
                 subtitle: subtitle,
                 language: language,
                 content: content,
+                sourceOrigin: .workspaceFile,
                 cursorLine: destination.line,
                 cursorColumn: destination.column,
                 scrollTop: destination.scrollTop
@@ -142,6 +154,7 @@ public final class WorkspaceViewModel {
 
             tabs.append(newTab)
             activateTab(newTab, line: destination.line, column: destination.column, scrollTop: scrollTop)
+            notifyJDTLSOpened(tab: newTab)
         } catch {
             showBanner(error.localizedDescription)
         }
@@ -172,7 +185,14 @@ public final class WorkspaceViewModel {
     public func closeTab(id tabID: String) {
         guard let index = tabs.firstIndex(where: { $0.uri == tabID }) else { return }
         let wasActive = (activeTabID == tabID)
+        let closedURI = tabs[index].uri
         tabs.remove(at: index)
+
+        if let jdtlsService {
+            Task {
+                await jdtlsService.didCloseDocument(uri: closedURI)
+            }
+        }
 
         guard wasActive else { return }
         if tabs.isEmpty {
@@ -233,8 +253,290 @@ public final class WorkspaceViewModel {
         )
     }
 
+    public func goToDefinitionAtCursor() {
+        guard let tab = activeTab else { return }
+        goToDefinition(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
+    }
+
+    public func goToDefinition(uri: String, line: Int, column: Int) {
+        guard let jdtlsService else {
+            showBanner("Open a Java project first to resolve declarations")
+            return
+        }
+
+        if case .unavailable(let reason) = jdtlsStatus {
+            showBanner("JDT LS unavailable: \(reason)")
+            return
+        }
+
+        // Record exact departure coordinates before jumping.
+        navigationHistory.updateCurrentPosition(uri: uri, line: line, column: column)
+        updateTabPosition(uri: uri, line: line, column: column)
+
+        activeDefinitionTask?.cancel()
+        isNavigatingDefinition = true
+
+        activeDefinitionTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.isNavigatingDefinition = false
+                }
+            }
+
+            do {
+                let locations = try await jdtlsService.definition(uri: uri, line: line, column: column)
+                guard !Task.isCancelled else { return }
+
+                guard let target = locations.first else {
+                    if self.jdtlsStatus.isIndexingOrStarting {
+                        self.showBanner("Java Language Server is still indexing…")
+                    } else {
+                        self.showBanner("Cannot find declaration to go to")
+                    }
+                    return
+                }
+
+                await self.navigateToLSPLocation(target, recordHistory: true)
+            } catch is CancellationError {
+                // Cancelled by a newer click/jump request.
+            } catch {
+                guard !Task.isCancelled else { return }
+                if self.jdtlsStatus.isIndexingOrStarting {
+                    self.showBanner("Java Language Server is still indexing…")
+                } else {
+                    self.showBanner("Go to Declaration failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func attachSourcesForActiveTab() {
+        guard let tab = activeTab,
+              let parsedURI = JDTURIParser.parse(tab.uri),
+              let store = attachedSourcesStore
+        else {
+            showBanner("Attach Sources is available for dependency class views")
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "Attach Sources JAR"
+        panel.message = "Select a *-sources.jar containing \(parsedURI.sourceEntryCandidates.first ?? parsedURI.className)"
+        panel.allowedContentTypes = [.archive, UTType(filenameExtension: "jar")].compactMap { $0 }
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+
+        guard panel.runModal() == .OK, let jarURL = panel.url else { return }
+
+        do {
+            let sourceText = try SourcesJarReader.extractSource(from: jarURL, for: parsedURI)
+            try store.attachSourcesJar(jarURL, for: parsedURI.dependencyKey)
+
+            for index in tabs.indices {
+                guard let tabParsed = JDTURIParser.parse(tabs[index].uri),
+                      tabParsed.dependencyKey == parsedURI.dependencyKey
+                else {
+                    continue
+                }
+                if let extracted = try? SourcesJarReader.extractSource(from: jarURL, for: tabParsed) {
+                    tabs[index].content = extracted
+                    tabs[index].sourceOrigin = .dependencySource(
+                        archiveName: tabParsed.archiveName,
+                        dependencyKey: tabParsed.dependencyKey,
+                        attachedSourcesJarPath: jarURL.path
+                    )
+                }
+            }
+
+            if let updatedActive = activeTab {
+                activateTab(
+                    updatedActive,
+                    line: updatedActive.cursorLine,
+                    column: updatedActive.cursorColumn,
+                    scrollTop: updatedActive.scrollTop
+                )
+            } else {
+                _ = sourceText
+            }
+            showBanner("Attached sources from \(jarURL.lastPathComponent)")
+        } catch {
+            showBanner(error.localizedDescription)
+        }
+    }
+
     public func handleReservedShortcut(_ shortcut: IDEAShortcut) {
+        if shortcut == .goToDeclaration {
+            goToDefinitionAtCursor()
+            return
+        }
         showBanner("\(shortcut.title) (\(shortcut.displayKeyCombo)) — ready for next phase")
+    }
+
+    private func startJDTLS(for rootURL: URL) {
+        jdtlsLifecycleTask?.cancel()
+        let previousService = jdtlsService
+        let service = JDTLSService(
+            onStatusChange: { [weak self] status in
+                Task { @MainActor [weak self] in
+                    self?.handleJDTLSStatusChange(status)
+                }
+            }
+        )
+        self.jdtlsService = service
+        self.jdtlsStatus = .starting
+
+        jdtlsLifecycleTask = Task {
+            if let previousService {
+                await previousService.shutdown()
+            }
+            guard !Task.isCancelled else { return }
+            await service.start(projectRootURL: rootURL)
+            guard !Task.isCancelled else { return }
+            await syncOpenedTabsToJDTLS(service: service)
+        }
+    }
+
+    private func handleJDTLSStatusChange(_ status: JDTLSServiceStatus) {
+        jdtlsStatus = status
+        if case .ready = status, let service = jdtlsService {
+            Task {
+                await syncOpenedTabsToJDTLS(service: service)
+            }
+        }
+    }
+
+    private func syncOpenedTabsToJDTLS(service: JDTLSService) async {
+        for tab in tabs {
+            await service.didOpenDocument(uri: tab.uri, languageID: tab.language, text: tab.content)
+        }
+    }
+
+    private func notifyJDTLSOpened(tab: DocumentTab) {
+        guard let jdtlsService else { return }
+        Task {
+            await jdtlsService.didOpenDocument(uri: tab.uri, languageID: tab.language, text: tab.content)
+        }
+    }
+
+    private func navigateToLSPLocation(_ location: LSPLocation, recordHistory: Bool) async {
+        let line = location.range.start.oneBasedLine
+        let column = location.range.start.oneBasedColumn
+
+        if JDTURIParser.isJDTURI(location.uri) {
+            await openJDTLocation(uri: location.uri, line: line, column: column, scrollTop: nil, recordHistory: recordHistory)
+            return
+        }
+
+        if let url = URL(string: location.uri), url.isFileURL {
+            openFile(url, line: line, column: column, recordHistory: recordHistory)
+            return
+        }
+
+        let fallbackURL = URL(fileURLWithPath: location.uri)
+        if FileManager.default.fileExists(atPath: fallbackURL.path) {
+            openFile(fallbackURL, line: line, column: column, recordHistory: recordHistory)
+        } else {
+            showBanner("Unsupported target URI: \(location.uri)")
+        }
+    }
+
+    private func openJDTLocation(
+        uri: String,
+        line: Int,
+        column: Int,
+        scrollTop: Double?,
+        recordHistory: Bool
+    ) async {
+        let parsed = JDTURIParser.parse(uri)
+        let title = parsed?.className ?? "Dependency.class"
+        let subtitle = parsed?.virtualDisplayPath ?? uri
+
+        let destination = SourceLocation(
+            uri: uri,
+            filePath: nil,
+            displayName: title,
+            line: line,
+            column: column,
+            scrollTop: scrollTop ?? 0
+        )
+
+        if let existingIndex = tabs.firstIndex(where: { $0.uri == uri }) {
+            if recordHistory {
+                navigationHistory.navigate(to: destination)
+            }
+            tabs[existingIndex].cursorLine = destination.line
+            tabs[existingIndex].cursorColumn = destination.column
+            if let scrollTop {
+                tabs[existingIndex].scrollTop = scrollTop
+            }
+            activateTab(tabs[existingIndex], line: destination.line, column: destination.column, scrollTop: scrollTop)
+            return
+        }
+
+        do {
+            let (content, origin) = try await resolveJDTContent(uri: uri, parsed: parsed)
+            let newTab = DocumentTab(
+                uri: uri,
+                fileURL: nil,
+                title: title,
+                subtitle: subtitle,
+                language: "java",
+                content: content,
+                sourceOrigin: origin,
+                cursorLine: destination.line,
+                cursorColumn: destination.column,
+                scrollTop: destination.scrollTop
+            )
+
+            if recordHistory {
+                navigationHistory.navigate(to: destination)
+            }
+
+            tabs.append(newTab)
+            activateTab(newTab, line: destination.line, column: destination.column, scrollTop: scrollTop)
+            notifyJDTLSOpened(tab: newTab)
+        } catch {
+            showBanner("Failed to load dependency class: \(error.localizedDescription)")
+        }
+    }
+
+    private func resolveJDTContent(
+        uri: String,
+        parsed: JDTClassFileURI?
+    ) async throws -> (String, DocumentSourceOrigin) {
+        let archiveName = parsed?.archiveName ?? "dependency.jar"
+        let dependencyKey = parsed?.dependencyKey ?? archiveName
+
+        if let parsed,
+           let attachedJarURL = attachedSourcesStore?.sourcesJarURL(for: dependencyKey),
+           let extracted = try? SourcesJarReader.extractSource(from: attachedJarURL, for: parsed) {
+            return (
+                extracted,
+                .dependencySource(
+                    archiveName: archiveName,
+                    dependencyKey: dependencyKey,
+                    attachedSourcesJarPath: attachedJarURL.path
+                )
+            )
+        }
+
+        guard let jdtlsService else {
+            throw LSPClientError.notStarted
+        }
+
+        guard let contents = try await jdtlsService.classFileContents(uri: uri),
+              !contents.isEmpty
+        else {
+            throw LSPClientError.invalidResponse("Empty class file contents from JDT LS")
+        }
+
+        let origin: DocumentSourceOrigin = DecompiledContentDetector.isDecompiled(contents)
+            ? .dependencyDecompiled(archiveName: archiveName, dependencyKey: dependencyKey)
+            : .dependencySource(archiveName: archiveName, dependencyKey: dependencyKey, attachedSourcesJarPath: nil)
+
+        return (contents, origin)
     }
 
     private func navigateWithoutRecording(to location: SourceLocation) {
@@ -246,6 +548,16 @@ public final class WorkspaceViewModel {
                 scrollTop: location.scrollTop,
                 recordHistory: false
             )
+        } else if JDTURIParser.isJDTURI(location.uri) {
+            Task { @MainActor [weak self] in
+                await self?.openJDTLocation(
+                    uri: location.uri,
+                    line: location.line,
+                    column: location.column,
+                    scrollTop: location.scrollTop,
+                    recordHistory: false
+                )
+            }
         } else if let tab = tabs.first(where: { $0.uri == location.uri }) {
             activateTab(tab, line: location.line, column: location.column, scrollTop: location.scrollTop)
         }
@@ -297,8 +609,7 @@ public final class WorkspaceViewModel {
                 lineHeight: click.lineHeight
             )
             if click.metaKey {
-                let symbol = click.wordAtPosition ?? "symbol"
-                showBanner("⌘Click on '\(symbol)' at \(click.line):\(click.column) — JDT LS navigation hooks in Phase 2")
+                goToDefinition(uri: click.uri, line: click.line, column: click.column)
             }
         case .scrollChanged(let scroll):
             if let idx = tabs.firstIndex(where: { $0.uri == scroll.uri }) {
@@ -312,7 +623,7 @@ public final class WorkspaceViewModel {
             case "forward": goForward()
             case "globalSearch": handleReservedShortcut(.globalSearch)
             case "goToLine": isGoToLineSheetPresented = true
-            case "goToDeclaration": handleReservedShortcut(.goToDeclaration)
+            case "goToDeclaration": goToDefinitionAtCursor()
             case "goToImplementation": handleReservedShortcut(.goToImplementation)
             case "findUsages": handleReservedShortcut(.findUsages)
             default: break

@@ -92,9 +92,10 @@ struct CodeViewerApp: App {
                 Divider()
 
                 Button("Go to Declaration") {
-                    viewModel.handleReservedShortcut(.goToDeclaration)
+                    viewModel.goToDefinitionAtCursor()
                 }
                 .keyboardShortcut("b", modifiers: .command)
+                .disabled(viewModel.activeTab == nil)
 
                 Button("Go to Implementation(s)") {
                     viewModel.handleReservedShortcut(.goToImplementation)

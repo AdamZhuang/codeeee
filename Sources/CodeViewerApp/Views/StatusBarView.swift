@@ -40,7 +40,17 @@ public struct StatusBarView: View {
 
             Spacer()
 
+            if viewModel.project != nil {
+                jdtlsStatusView
+            }
+
             if let tab = viewModel.activeTab {
+                if let badge = tab.sourceOrigin.badgeLabel {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tab.sourceOrigin.isDecompiled ? .orange : .blue)
+                }
+
                 Label("Read-Only", systemImage: "lock.fill")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -57,5 +67,38 @@ public struct StatusBarView: View {
         .padding(.horizontal, 10)
         .frame(height: 24)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var jdtlsStatusView: some View {
+        HStack(spacing: 5) {
+            switch viewModel.jdtlsStatus {
+            case .starting, .indexing:
+                ProgressView()
+                    .controlSize(.mini)
+                Text(viewModel.jdtlsStatus.displayText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            case .ready:
+                Circle()
+                    .fill(.green)
+                    .frame(width: 6, height: 6)
+                Text("JDT LS Ready")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            case .unavailable, .failed:
+                Circle()
+                    .fill(.orange)
+                    .frame(width: 6, height: 6)
+                Text(viewModel.jdtlsStatus.displayText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            case .stopped:
+                EmptyView()
+            }
+        }
+        .help(viewModel.jdtlsStatus.displayText)
     }
 }
