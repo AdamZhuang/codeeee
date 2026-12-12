@@ -1,6 +1,13 @@
 import Foundation
 import Observation
 
+public enum FileTreeRevealOutcome: Equatable, Sendable {
+    case revealed(targetNodeURL: URL, selectedFileURL: URL, switchedToFilesMode: Bool)
+    case virtualDocument(uri: String)
+    case externalFile(fileURL: URL)
+    case notFound(fileURL: URL)
+}
+
 @Observable
 @MainActor
 public final class FileTreeNode: Identifiable {
@@ -141,5 +148,93 @@ public final class FileTreeNode: Identifiable {
                 child.restoreExpandedURLs(expandedURLs)
             }
         }
+    }
+
+    public static func revealOpenedFile(
+        tabURI: String,
+        tabFileURL: URL?,
+        projectRootURL: URL,
+        currentMode: SidebarViewMode,
+        currentRootNode: FileTreeNode?
+    ) -> (outcome: FileTreeRevealOutcome, updatedRootNode: FileTreeNode?) {
+        guard let tabFileURL else {
+            return (.virtualDocument(uri: tabURI), nil)
+        }
+        guard let mappedTarget = mapURLIntoProjectRoot(tabFileURL, projectRootURL: projectRootURL) else {
+            return (.externalFile(fileURL: tabFileURL.standardizedFileURL), nil)
+        }
+
+        if let existingNode = currentRootNode?.revealNode(for: mappedTarget) {
+            return (
+                .revealed(
+                    targetNodeURL: existingNode.url.standardizedFileURL,
+                    selectedFileURL: mappedTarget,
+                    switchedToFilesMode: false
+                ),
+                nil
+            )
+        }
+
+        if currentMode == .project {
+            let filesRoot = FileTreeNode(
+                rootURL: projectRootURL,
+                filter: ProjectTreeFilterPolicy.filter(for: .files, at: projectRootURL),
+                compactMiddlePackages: false
+            )
+            filesRoot.expand()
+            if let previouslyExpanded = currentRootNode?.collectExpandedURLs(), !previouslyExpanded.isEmpty {
+                filesRoot.restoreExpandedURLs(previouslyExpanded)
+            }
+            if let revealedNode = filesRoot.revealNode(for: mappedTarget) {
+                return (
+                    .revealed(
+                        targetNodeURL: revealedNode.url.standardizedFileURL,
+                        selectedFileURL: mappedTarget,
+                        switchedToFilesMode: true
+                    ),
+                    filesRoot
+                )
+            }
+        }
+
+        return (.notFound(fileURL: mappedTarget), nil)
+    }
+
+    private static func mapURLIntoProjectRoot(_ targetURL: URL, projectRootURL: URL) -> URL? {
+        let stdTarget = targetURL.standardizedFileURL
+        let stdRoot = projectRootURL.standardizedFileURL
+        let rootPath = stdRoot.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        if stdTarget.path == rootPath {
+            return stdRoot
+        }
+        if stdTarget.path.hasPrefix(rootPrefix) {
+            return stdTarget
+        }
+
+        let canonicalTarget = canonicalFilePath(stdTarget)
+        let canonicalRoot = canonicalFilePath(stdRoot)
+        let canonicalPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        if canonicalTarget == canonicalRoot {
+            return stdRoot
+        }
+        if canonicalTarget.hasPrefix(canonicalPrefix) {
+            let relativeSuffix = String(canonicalTarget.dropFirst(canonicalPrefix.count))
+            return stdRoot.appendingPathComponent(relativeSuffix, isDirectory: false).standardizedFileURL
+        }
+        return nil
+    }
+
+    private static func canonicalFilePath(_ url: URL) -> String {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+        #if os(macOS)
+        if resolved == "/private/tmp" || resolved.hasPrefix("/private/tmp/") {
+            return String(resolved.dropFirst("/private".count))
+        }
+        if resolved == "/private/var" || resolved.hasPrefix("/private/var/") {
+            return String(resolved.dropFirst("/private".count))
+        }
+        #endif
+        return resolved
     }
 }

@@ -5,6 +5,16 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
+public struct SidebarRevealRequest: Equatable, Sendable {
+    public let id: UUID
+    public let nodeURL: URL
+
+    public init(id: UUID = UUID(), nodeURL: URL) {
+        self.id = id
+        self.nodeURL = nodeURL.standardizedFileURL
+    }
+}
+
 public struct IndexingNoticeState: Equatable, Sendable {
     public let message: String
     public let anchorRect: EditorAnchorRect?
@@ -125,9 +135,15 @@ public final class WorkspaceViewModel {
     }
 
     public var isGoToLineSheetPresented: Bool = false
+    public var sidebarRevealRequest: SidebarRevealRequest?
+    private var skipNextTreeReloadForSidebarModeChange = false
     public var sidebarViewMode: SidebarViewMode {
         didSet {
             sidebarViewModeStore.save(sidebarViewMode)
+            if skipNextTreeReloadForSidebarModeChange {
+                skipNextTreeReloadForSidebarModeChange = false
+                return
+            }
             if project != nil {
                 reloadProjectTree(preserveExpandedState: true)
             }
@@ -607,14 +623,56 @@ public final class WorkspaceViewModel {
         applyTabMutation(result)
     }
 
-    public func revealTabInSidebar(id tabID: String) {
+    public func selectOpenedFileInSidebar() {
+        guard let activeTabID else { return }
+        revealTabInSidebar(id: activeTabID, centerInEditor: true)
+    }
+
+    public func revealTabInSidebar(id tabID: String, centerInEditor: Bool = false) {
         guard let tab = tabs.first(where: { $0.uri == tabID }),
-              let fileURL = tab.fileURL?.standardizedFileURL
+              let projectRootURL = project?.rootURL
         else {
             return
         }
-        selectedTreeURL = fileURL
-        rootNode?.revealNode(for: fileURL)
+
+        let (outcome, updatedRootNode) = FileTreeNode.revealOpenedFile(
+            tabURI: tab.uri,
+            tabFileURL: tab.fileURL,
+            projectRootURL: projectRootURL,
+            currentMode: sidebarViewMode,
+            currentRootNode: rootNode
+        )
+
+        switch outcome {
+        case .revealed(let targetNodeURL, let selectedFileURL, let switchedToFilesMode):
+            selectedTreeURL = selectedFileURL
+            if switchedToFilesMode, let updatedRootNode {
+                skipNextTreeReloadForSidebarModeChange = true
+                sidebarViewMode = .files
+                rootNode = updatedRootNode
+                showBanner("Switched to Files view to locate \(selectedFileURL.lastPathComponent)")
+            }
+            sidebarRevealRequest = SidebarRevealRequest(nodeURL: targetNodeURL)
+
+        case .virtualDocument:
+            showBanner("External dependency document (not in local project tree): \(tab.subtitle)")
+
+        case .externalFile(let fileURL):
+            showBanner("External file outside project: \(fileURL.path)")
+
+        case .notFound(let fileURL):
+            showBanner("File not found in project tree: \(fileURL.lastPathComponent)")
+        }
+
+        if centerInEditor, tab.uri == activeTabID {
+            editorController.revealLocation(
+                EditorRevealLocationPayload(
+                    line: tab.cursorLine,
+                    column: tab.cursorColumn,
+                    highlight: true
+                )
+            )
+        }
     }
 
     public func copyTabPath(id tabID: String, relative: Bool) {

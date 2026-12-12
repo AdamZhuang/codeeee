@@ -26,15 +26,8 @@ public struct MainToolbarView: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 6) {
-                if let activeTab = viewModel.activeTab {
-                    codeNavButtons(tab: activeTab, palette: palette)
-                    palette.border.frame(width: 1, height: 18)
-                }
-
-                ThemeControlsView(viewModel: viewModel, palette: palette)
-            }
-            .fixedSize()
+            ThemeControlsView(viewModel: viewModel, palette: palette)
+                .fixedSize()
         }
         .padding(.horizontal, 12)
         .frame(height: 40)
@@ -158,64 +151,6 @@ public struct MainToolbarView: View {
         .buttonStyle(.plain)
         .onHover { isSearchHovered = $0 }
         .help("Find in Files (\(IDEAShortcut.globalSearch.displayKeyCombo)) · Files (\(IDEAShortcut.searchFiles.displayKeyCombo)) · Double ⇧")
-    }
-
-    private func codeNavButtons(tab: DocumentTab, palette: ThemePalette) -> some View {
-        HStack(spacing: 3) {
-            ToolbarIconButton(
-                systemImage: "arrow.right.doc.on.clipboard",
-                isEnabled: true,
-                palette: palette,
-                helpText: "Go to Declaration (\(IDEAShortcut.goToDeclaration.displayKeyCombo))"
-            ) {
-                viewModel.goToDefinitionAtCursor()
-            }
-
-            ToolbarIconButton(
-                systemImage: "arrow.down.right.circle",
-                isEnabled: true,
-                palette: palette,
-                helpText: "Go to Implementation(s) (\(IDEAShortcut.goToImplementation.displayKeyCombo))"
-            ) {
-                viewModel.goToImplementationsAtCursor()
-            }
-
-            ToolbarIconButton(
-                systemImage: "arrow.up.right.circle",
-                isEnabled: true,
-                palette: palette,
-                helpText: "Go to Super Method / Class (\(IDEAShortcut.goToSuperMethod.displayKeyCombo))"
-            ) {
-                viewModel.goToSuperMethodAtCursor()
-            }
-
-            ToolbarIconButton(
-                systemImage: "list.bullet.rectangle",
-                isEnabled: true,
-                palette: palette,
-                helpText: "Show Usages / Callers (\(IDEAShortcut.findUsages.displayKeyCombo))"
-            ) {
-                viewModel.showUsagesAtCursor()
-            }
-
-            ToolbarIconButton(
-                systemImage: "magnifyingglass",
-                isEnabled: true,
-                palette: palette,
-                helpText: "Find in File (\(IDEAShortcut.findInFile.displayKeyCombo))"
-            ) {
-                viewModel.triggerFindInFile()
-            }
-
-            ToolbarIconButton(
-                systemImage: "arrow.up.and.down.text.horizontal",
-                isEnabled: true,
-                palette: palette,
-                helpText: "Go to Line/Column (\(IDEAShortcut.goToLine.displayKeyCombo))"
-            ) {
-                viewModel.isGoToLineSheetPresented = true
-            }
-        }
     }
 
     private func statusDotColor(_ status: JDTLSServiceStatus, palette: ThemePalette) -> Color {

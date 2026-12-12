@@ -387,4 +387,144 @@ final class FileTreeLoaderTests: XCTestCase {
         rawSrc.expand()
         XCTAssertEqual(rawSrc.children.map(\.name), ["main"])
     }
+
+    @MainActor
+    func testRevealOpenedFileLocatesCompactedPackageAndAutoSwitchesToFilesForHiddenNodeModules() throws {
+        // 1. Java compacted package file reveals cleanly within Project view
+        let javaRootDir = tempRoot.appendingPathComponent("java-app", isDirectory: true)
+        let pkgDir = javaRootDir.appendingPathComponent("src/main/java/com/example/core", isDirectory: true)
+        try FileManager.default.createDirectory(at: pkgDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: javaRootDir.appendingPathComponent("pom.xml").path, contents: Data())
+        let appJavaURL = pkgDir.appendingPathComponent("App.java")
+        FileManager.default.createFile(atPath: appJavaURL.path, contents: Data("class App {}".utf8))
+
+        let javaProjectTree = FileTreeNode(
+            rootURL: javaRootDir,
+            filter: ProjectTreeFilterPolicy.filter(for: .project, at: javaRootDir),
+            compactMiddlePackages: true
+        )
+        let javaResult = FileTreeNode.revealOpenedFile(
+            tabURI: appJavaURL.absoluteString,
+            tabFileURL: appJavaURL,
+            projectRootURL: javaRootDir,
+            currentMode: .project,
+            currentRootNode: javaProjectTree
+        )
+        XCTAssertNil(javaResult.updatedRootNode)
+        XCTAssertEqual(
+            javaResult.outcome,
+            .revealed(
+                targetNodeURL: appJavaURL.standardizedFileURL,
+                selectedFileURL: appJavaURL.standardizedFileURL,
+                switchedToFilesMode: false
+            )
+        )
+
+        // 2. Node.js hidden `node_modules` file auto-switches from Project view to Files view
+        let nodeRootDir = tempRoot.appendingPathComponent("node-app", isDirectory: true)
+        let depDir = nodeRootDir.appendingPathComponent("node_modules/@acme/sdk", isDirectory: true)
+        try FileManager.default.createDirectory(at: depDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: nodeRootDir.appendingPathComponent("package.json").path, contents: Data("{}".utf8))
+        let dtsURL = depDir.appendingPathComponent("clinepass.d.ts")
+        FileManager.default.createFile(atPath: dtsURL.path, contents: Data("export class Readable {}".utf8))
+
+        let nodeProjectTree = FileTreeNode(
+            rootURL: nodeRootDir,
+            filter: ProjectTreeFilterPolicy.filter(for: .project, at: nodeRootDir),
+            compactMiddlePackages: true
+        )
+        nodeProjectTree.expand()
+        XCTAssertFalse(nodeProjectTree.children.contains(where: { $0.name == "node_modules" }))
+
+        let nodeResult = FileTreeNode.revealOpenedFile(
+            tabURI: dtsURL.absoluteString,
+            tabFileURL: dtsURL,
+            projectRootURL: nodeRootDir,
+            currentMode: .project,
+            currentRootNode: nodeProjectTree
+        )
+        XCTAssertEqual(
+            nodeResult.outcome,
+            .revealed(
+                targetNodeURL: dtsURL.standardizedFileURL,
+                selectedFileURL: dtsURL.standardizedFileURL,
+                switchedToFilesMode: true
+            )
+        )
+        let switchedTree = try XCTUnwrap(nodeResult.updatedRootNode)
+        let nodeModulesNode = try XCTUnwrap(switchedTree.children.first(where: { $0.name == "node_modules" }))
+        XCTAssertTrue(nodeModulesNode.isExpanded)
+        let scopeNode = try XCTUnwrap(nodeModulesNode.children.first(where: { $0.name == "@acme" }))
+        XCTAssertTrue(scopeNode.isExpanded)
+        let sdkNode = try XCTUnwrap(scopeNode.children.first(where: { $0.name == "sdk" }))
+        XCTAssertTrue(sdkNode.isExpanded)
+        XCTAssertTrue(sdkNode.children.contains(where: { $0.name == "clinepass.d.ts" }))
+    }
+
+    @MainActor
+    func testRevealOpenedFileHandlesVirtualExternalAndMissingTabs() throws {
+        let projDir = tempRoot.appendingPathComponent("proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: projDir, withIntermediateDirectories: true)
+        let realFile = projDir.appendingPathComponent("main.py")
+        FileManager.default.createFile(atPath: realFile.path, contents: Data("print(1)\n".utf8))
+        let rootNode = FileTreeNode(rootURL: projDir)
+
+        // 1. Virtual jdt:// tab (nil fileURL)
+        let jdtURI = "jdt://contents/java.base/java.util/List.class"
+        let virtualResult = FileTreeNode.revealOpenedFile(
+            tabURI: jdtURI,
+            tabFileURL: nil,
+            projectRootURL: projDir,
+            currentMode: .project,
+            currentRootNode: rootNode
+        )
+        XCTAssertEqual(virtualResult.outcome, .virtualDocument(uri: jdtURI))
+        XCTAssertNil(virtualResult.updatedRootNode)
+
+        // 2. External file outside project directory
+        let externalURL = tempRoot.appendingPathComponent("outside/lib.go")
+        let externalResult = FileTreeNode.revealOpenedFile(
+            tabURI: externalURL.absoluteString,
+            tabFileURL: externalURL,
+            projectRootURL: projDir,
+            currentMode: .project,
+            currentRootNode: rootNode
+        )
+        XCTAssertEqual(externalResult.outcome, .externalFile(fileURL: externalURL.standardizedFileURL))
+        XCTAssertNil(externalResult.updatedRootNode)
+
+        // 3. Missing file inside project directory
+        let missingInside = projDir.appendingPathComponent("src/Deleted.java")
+        let missingResult = FileTreeNode.revealOpenedFile(
+            tabURI: missingInside.absoluteString,
+            tabFileURL: missingInside,
+            projectRootURL: projDir,
+            currentMode: .project,
+            currentRootNode: rootNode
+        )
+        XCTAssertEqual(missingResult.outcome, .notFound(fileURL: missingInside.standardizedFileURL))
+
+        // 4. Symlinked /private/var vs /var path inside project still resolves
+        let privatePrefixedURL: URL
+        if realFile.path.hasPrefix("/var/") {
+            privatePrefixedURL = URL(fileURLWithPath: "/private" + realFile.path)
+        } else {
+            privatePrefixedURL = realFile
+        }
+        let canonicalResult = FileTreeNode.revealOpenedFile(
+            tabURI: privatePrefixedURL.absoluteString,
+            tabFileURL: privatePrefixedURL,
+            projectRootURL: projDir,
+            currentMode: .project,
+            currentRootNode: rootNode
+        )
+        XCTAssertEqual(
+            canonicalResult.outcome,
+            .revealed(
+                targetNodeURL: realFile.standardizedFileURL,
+                selectedFileURL: realFile.standardizedFileURL,
+                switchedToFilesMode: false
+            )
+        )
+    }
 }

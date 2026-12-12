@@ -266,6 +266,14 @@ struct CodeViewerApp: App {
 
                 Toggle("Compact Middle Packages", isOn: $viewModel.compactMiddlePackages)
                     .disabled(viewModel.sidebarViewMode == .files)
+
+                Divider()
+
+                Button("Select Opened File") {
+                    viewModel.selectOpenedFileInSidebar()
+                }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(viewModel.project == nil || viewModel.activeTab == nil)
             }
         }
     }

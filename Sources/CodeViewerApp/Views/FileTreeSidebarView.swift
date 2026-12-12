@@ -15,23 +15,34 @@ public struct FileTreeSidebarView: View {
             palette.border.frame(height: 1)
 
             if let rootNode = viewModel.rootNode {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        FileTreeRowView(
-                            node: rootNode,
-                            depth: 0,
-                            projectRootPath: viewModel.project?.rootURL.standardizedFileURL.path,
-                            selectedURL: viewModel.selectedTreeURL,
-                            palette: palette,
-                            onSelectFile: { url in
-                                viewModel.openFile(url)
-                            }
-                        )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            FileTreeRowView(
+                                node: rootNode,
+                                depth: 0,
+                                projectRootPath: viewModel.project?.rootURL.standardizedFileURL.path,
+                                selectedURL: viewModel.selectedTreeURL,
+                                palette: palette,
+                                onSelectFile: { url in
+                                    viewModel.openFile(url)
+                                }
+                            )
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .animation(.easeOut(duration: 0.14), value: viewModel.compactMiddlePackages)
+                        .animation(.easeOut(duration: 0.14), value: viewModel.sidebarViewMode)
                     }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 4)
-                    .animation(.easeOut(duration: 0.14), value: viewModel.compactMiddlePackages)
-                    .animation(.easeOut(duration: 0.14), value: viewModel.sidebarViewMode)
+                    .onChange(of: viewModel.sidebarRevealRequest) { _, request in
+                        guard let request else { return }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(50))
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                proxy.scrollTo(request.nodeURL.standardizedFileURL, anchor: .center)
+                            }
+                        }
+                    }
                 }
             } else {
                 VStack(spacing: 10) {
@@ -63,6 +74,16 @@ public struct FileTreeSidebarView: View {
                 )
 
                 Spacer(minLength: 4)
+
+                SidebarIconToggleButton(
+                    systemImage: "scope",
+                    isActive: false,
+                    isDisabled: viewModel.activeTab == nil,
+                    palette: palette,
+                    helpText: "Select Opened File (⌥⌘L)"
+                ) {
+                    viewModel.selectOpenedFileInSidebar()
+                }
 
                 SidebarIconToggleButton(
                     systemImage: viewModel.compactMiddlePackages && viewModel.sidebarViewMode == .project
@@ -291,6 +312,7 @@ private struct FileTreeRowView: View {
 
                 Spacer(minLength: 4)
             }
+            .id(node.url.standardizedFileURL)
             .padding(.leading, CGFloat(depth) * 14 + 6)
             .padding(.trailing, 6)
             .padding(.vertical, 3)
