@@ -2,12 +2,15 @@ import CodeViewerCore
 import SwiftUI
 
 public enum SymbolPopupKind: Equatable, Sendable {
+    case definitions
     case implementations
     case superMethods
     case usages
 
     public var titlePrefix: String {
         switch self {
+        case .definitions:
+            return "Definitions"
         case .implementations:
             return "Implementations"
         case .superMethods:
@@ -19,6 +22,8 @@ public enum SymbolPopupKind: Equatable, Sendable {
 
     public var iconName: String {
         switch self {
+        case .definitions:
+            return "arrow.right.circle"
         case .implementations:
             return "arrow.down.right.circle"
         case .superMethods:

@@ -21,22 +21,22 @@ public struct EmptyProjectView: View {
 
     public var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "cup.and.saucer.fill")
+            Image(systemName: "curlybraces.square.fill")
                 .font(.system(size: 42))
-                .foregroundStyle(.orange)
+                .foregroundStyle(palette.accent)
 
             if hasProject {
-                Text(projectName ?? "Java Project")
+                Text(projectName ?? "Project")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
                 Text("Select a source file from the left tree to inspect it in read-only Monaco.")
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
             } else {
-                Text("Java Code Viewer")
+                Text("CodeViewer")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
-                Text("Open a local Maven or Gradle Java project to browse source files.")
+                Text("Open a local Java, Go, Python, or Node.js project to browse source files.")
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
 

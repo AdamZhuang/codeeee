@@ -13,7 +13,7 @@ public enum GlobalSearchTab: String, CaseIterable, Sendable {
         case .files:
             return "Search files by name or camelCase (e.g. JLS, CardPay)…"
         case .symbols:
-            return "Search workspace & dependency symbols (JDT LS)…"
+            return "Search workspace & dependency symbols…"
         }
     }
 
@@ -295,7 +295,7 @@ public struct GlobalSearchModalView: View {
         return Group {
             if matches.isEmpty {
                 emptyPrompt(
-                    viewModel.project == nil ? "Open a Java project first." : "No matching files found.",
+                    viewModel.project == nil ? "Open a project first." : "No matching files found.",
                     palette: palette
                 )
             } else {
@@ -353,7 +353,7 @@ public struct GlobalSearchModalView: View {
         let symbols = viewModel.globalSearch.symbolMatches
         return Group {
             if viewModel.globalSearch.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                emptyPrompt("Type a class or method name to search workspace & dependency JAR symbols.", palette: palette)
+                emptyPrompt("Type a class, function, or method name to search workspace & dependency symbols.", palette: palette)
             } else if symbols.isEmpty && !viewModel.globalSearch.isSearching {
                 emptyPrompt(viewModel.globalSearch.statusNote ?? "No matching symbols found.", palette: palette)
             } else {

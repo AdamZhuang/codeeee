@@ -66,7 +66,7 @@ public struct MainToolbarView: View {
                     .overlay(Capsule().stroke(palette.border.opacity(0.8), lineWidth: 0.75))
 
                 Circle()
-                    .fill(statusDotColor(session.jdtlsStatus, palette: palette))
+                    .fill(statusDotColor(session.primaryBadgeStatus, palette: palette))
                     .frame(width: 6, height: 6)
 
                 Image(systemName: "chevron.down")
@@ -425,11 +425,14 @@ private struct ProjectSwitcherPopoverView: View {
                         .background(palette.windowBackground, in: Capsule())
                 }
 
+                let activeServer = session.activeServerStatus(for: session.activeTab)
+                let serverStatus = activeServer?.status ?? .stopped
+                let serverLabel = activeServer.map { $0.status.displayText(serverName: $0.language.serverDisplayName) } ?? "No LSP Active"
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(statusDotColor(session.jdtlsStatus))
+                        .fill(statusDotColor(serverStatus))
                         .frame(width: 6, height: 6)
-                    Text("\(session.tabs.count) \(session.tabs.count == 1 ? "tab" : "tabs") · \(session.jdtlsStatus.displayText)")
+                    Text("\(session.tabs.count) \(session.tabs.count == 1 ? "tab" : "tabs") · \(serverLabel)")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)

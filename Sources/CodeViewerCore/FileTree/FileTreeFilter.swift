@@ -46,6 +46,16 @@ public struct ProjectEcosystems: OptionSet, Sendable, Equatable {
     public static let java = ProjectEcosystems(rawValue: 1 << 0)
     public static let node = ProjectEcosystems(rawValue: 1 << 1)
     public static let go = ProjectEcosystems(rawValue: 1 << 2)
+    public static let python = ProjectEcosystems(rawValue: 1 << 3)
+
+    public var supportedLanguages: [SupportedLanguageID] {
+        var result: [SupportedLanguageID] = []
+        if contains(.java) { result.append(.java) }
+        if contains(.go) { result.append(.go) }
+        if contains(.python) { result.append(.python) }
+        if contains(.node) { result.append(.node) }
+        return result
+    }
 }
 
 public enum ProjectTreeFilterPolicy {
@@ -57,7 +67,27 @@ public enum ProjectTreeFilterPolicy {
         "settings.gradle.kts"
     ]
 
-    private static let javaProbeIgnoredDirectories: Set<String> = [
+    private static let nodeMarkerFiles: [String] = [
+        "package.json",
+        "tsconfig.json",
+        "jsconfig.json"
+    ]
+
+    private static let goMarkerFiles: [String] = [
+        "go.mod",
+        "go.work"
+    ]
+
+    private static let pythonMarkerFiles: [String] = [
+        "pyproject.toml",
+        "requirements.txt",
+        "setup.py",
+        "setup.cfg",
+        "Pipfile",
+        "pyrightconfig.json"
+    ]
+
+    private static let probeIgnoredDirectories: Set<String> = [
         ".git",
         "node_modules",
         "target",
@@ -67,7 +97,14 @@ public enum ProjectTreeFilterPolicy {
         ".settings",
         "dist",
         ".next",
-        ".nuxt"
+        ".nuxt",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".venv",
+        "venv",
+        ".tox"
     ]
 
     public static func detectEcosystems(
@@ -77,23 +114,21 @@ public enum ProjectTreeFilterPolicy {
         let standardizedRoot = rootURL.standardizedFileURL
         var ecosystems: ProjectEcosystems = []
 
-        if javaMarkerFiles.contains(where: { marker in
-            fileManager.fileExists(atPath: standardizedRoot.appendingPathComponent(marker).path)
-        }) {
+        if hasAnyMarker(javaMarkerFiles, under: standardizedRoot, fileManager: fileManager) {
             ecosystems.insert(.java)
         }
-
-        if fileManager.fileExists(atPath: standardizedRoot.appendingPathComponent("package.json").path) {
+        if hasAnyMarker(nodeMarkerFiles, under: standardizedRoot, fileManager: fileManager) {
             ecosystems.insert(.node)
         }
-
-        if fileManager.fileExists(atPath: standardizedRoot.appendingPathComponent("go.mod").path) {
+        if hasAnyMarker(goMarkerFiles, under: standardizedRoot, fileManager: fileManager) {
             ecosystems.insert(.go)
         }
-
-        if !ecosystems.contains(.java), containsJavaSourceFile(under: standardizedRoot, maxDepth: 4, fileManager: fileManager) {
-            ecosystems.insert(.java)
+        if hasAnyMarker(pythonMarkerFiles, under: standardizedRoot, fileManager: fileManager) {
+            ecosystems.insert(.python)
         }
+
+        let probed = probeSourceEcosystems(under: standardizedRoot, maxDepth: 4, fileManager: fileManager)
+        ecosystems.formUnion(probed)
 
         return ecosystems
     }
@@ -136,6 +171,20 @@ public enum ProjectTreeFilterPolicy {
             ignoredDirs.insert("vendor")
         }
 
+        if ecosystems.contains(.python) {
+            ignoredDirs.formUnion([
+                "__pycache__",
+                ".pytest_cache",
+                ".mypy_cache",
+                ".ruff_cache",
+                ".venv",
+                "venv",
+                ".tox",
+                "htmlcov"
+            ])
+            ignoredExtensions.formUnion(["pyc", "pyo"])
+        }
+
         return FileTreeFilter(
             ignoredDirectoryNames: ignoredDirs,
             ignoredFileNames: ignoredFiles,
@@ -144,17 +193,30 @@ public enum ProjectTreeFilterPolicy {
         )
     }
 
-    private static func containsJavaSourceFile(
+    private static func hasAnyMarker(
+        _ markers: [String],
+        under rootURL: URL,
+        fileManager: FileManager
+    ) -> Bool {
+        markers.contains { marker in
+            fileManager.fileExists(atPath: rootURL.appendingPathComponent(marker).path)
+        }
+    }
+
+    private static func probeSourceEcosystems(
         under directoryURL: URL,
         maxDepth: Int,
         fileManager: FileManager
-    ) -> Bool {
+    ) -> ProjectEcosystems {
+        var found: ProjectEcosystems = []
         var queue: [(url: URL, depth: Int)] = [(directoryURL, 0)]
         var index = 0
+        var visitedDirs = 0
 
-        while index < queue.count {
+        while index < queue.count && visitedDirs < 120 {
             let (currentURL, depth) = queue[index]
             index += 1
+            visitedDirs += 1
 
             guard let contents = try? fileManager.contentsOfDirectory(
                 at: currentURL,
@@ -170,16 +232,29 @@ public enum ProjectTreeFilterPolicy {
                 let isDir = values?.isDirectory ?? false
 
                 if isDir {
-                    if depth < maxDepth, !javaProbeIgnoredDirectories.contains(name) {
+                    if depth < maxDepth, !probeIgnoredDirectories.contains(name) {
                         queue.append((itemURL, depth + 1))
                     }
-                } else if (name as NSString).pathExtension.lowercased() == "java" {
-                    return true
+                    continue
+                }
+
+                let ext = (name as NSString).pathExtension.lowercased()
+                switch ext {
+                case "java":
+                    found.insert(.java)
+                case "go":
+                    found.insert(.go)
+                case "py", "pyi":
+                    found.insert(.python)
+                case "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs":
+                    found.insert(.node)
+                default:
+                    break
                 }
             }
         }
 
-        return false
+        return found
     }
 }
 
@@ -194,7 +269,13 @@ public struct FileTreeFilter: Equatable, Sendable {
         ".next",
         ".nuxt",
         "vendor",
-        ".settings"
+        ".settings",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".venv",
+        "venv"
     ]
 
     public static let defaultIgnoredFileNames: Set<String> = [
@@ -205,7 +286,9 @@ public struct FileTreeFilter: Equatable, Sendable {
     ]
 
     public static let defaultIgnoredFileExtensions: Set<String> = [
-        "class"
+        "class",
+        "pyc",
+        "pyo"
     ]
 
     public var ignoredDirectoryNames: Set<String>

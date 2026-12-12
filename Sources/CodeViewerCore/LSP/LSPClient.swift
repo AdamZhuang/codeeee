@@ -28,6 +28,19 @@ public enum LSPClientError: Error, LocalizedError, Equatable {
             return "LSP error (\(payload.code)): \(payload.message)"
         }
     }
+
+    public var isUnsupportedMethodError: Bool {
+        guard case .serverError(let payload) = self else {
+            return false
+        }
+        if payload.code == -32601 {
+            return true
+        }
+        let lower = payload.message.lowercased()
+        return lower.contains("unhandled method")
+            || lower.contains("method not found")
+            || lower.contains("not supported")
+    }
 }
 
 public actor LSPClient {

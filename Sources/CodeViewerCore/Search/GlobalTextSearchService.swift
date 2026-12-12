@@ -137,7 +137,15 @@ public struct GlobalTextSearchService: Sendable {
             "--glob", "!.next/",
             "--glob", "!.nuxt/",
             "--glob", "!vendor/",
-            "--glob", "!*.class"
+            "--glob", "!__pycache__/",
+            "--glob", "!.pytest_cache/",
+            "--glob", "!.mypy_cache/",
+            "--glob", "!.ruff_cache/",
+            "--glob", "!.venv/",
+            "--glob", "!venv/",
+            "--glob", "!*.class",
+            "--glob", "!*.pyc",
+            "--glob", "!*.pyo"
         ]
         args.append(options.isCaseSensitive ? "--case-sensitive" : "--smart-case")
         if !options.isRegex {

@@ -23,22 +23,26 @@ public enum JDTLSServiceStatus: Equatable, Sendable {
     }
 
     public var displayText: String {
+        displayText(serverName: "JDT LS")
+    }
+
+    public func displayText(serverName: String) -> String {
         switch self {
         case .stopped:
-            return "JDT LS: Off"
+            return "\(serverName): Off"
         case .starting:
-            return "JDT LS: Starting…"
+            return "\(serverName): Starting…"
         case .indexing(let message, let percentage):
             if let percentage {
-                return "JDT LS: \(message) (\(percentage)%)"
+                return "\(serverName): \(message) (\(percentage)%)"
             }
-            return "JDT LS: \(message)"
+            return "\(serverName): \(message)"
         case .ready:
-            return "JDT LS: Ready"
+            return "\(serverName): Ready"
         case .unavailable(let reason):
-            return "JDT LS: Unavailable (\(reason))"
+            return "\(serverName): Unavailable (\(reason))"
         case .failed(let reason):
-            return "JDT LS: Error (\(reason))"
+            return "\(serverName): Error (\(reason))"
         }
     }
 
@@ -88,7 +92,8 @@ public protocol JDTLSClientProtocol: Sendable {
     func cancelActiveNavigationRequest() async
 }
 
-public actor JDTLSService: JDTLSClientProtocol {
+public actor JDTLSService: LanguageServerProtocol {
+    public nonisolated let language: SupportedLanguageID = .java
     private let workspaceCache: JDTLSWorkspaceCache
     private let runtimeLocator: JDTLSRuntimeLocator
     private let onStatusChange: @Sendable (JDTLSServiceStatus) -> Void
@@ -576,15 +581,11 @@ public actor JDTLSService: JDTLSClientProtocol {
     }
 
     private static func containsSelectionRange(position: LSPPosition, in symbols: [LSPDocumentSymbol]) -> Bool {
+        let oneBasedLine = position.oneBasedLine
+        let oneBasedColumn = position.oneBasedColumn
         for symbol in symbols {
-            let sel = symbol.selectionRange
-            let onSameStartLine = position.line >= sel.start.line && position.line <= sel.end.line
-            if onSameStartLine {
-                let afterStart = (position.line > sel.start.line) || (position.character >= sel.start.character)
-                let beforeEnd = (position.line < sel.end.line) || (position.character <= sel.end.character)
-                if afterStart && beforeEnd {
-                    return true
-                }
+            if symbol.selectionRange.contains(oneBasedLine: oneBasedLine, column: oneBasedColumn) {
+                return true
             }
             if let children = symbol.children, containsSelectionRange(position: position, in: children) {
                 return true

@@ -68,6 +68,20 @@ public struct LSPRange: Codable, Equatable, Hashable, Sendable {
         self.start = start
         self.end = end
     }
+
+    public func contains(oneBasedLine line: Int, column: Int, inclusiveEnd: Bool = true) -> Bool {
+        let pos = LSPPosition.fromOneBased(line: line, column: column)
+        if pos.line < start.line || pos.line > end.line {
+            return false
+        }
+        if pos.line == start.line && pos.character < start.character {
+            return false
+        }
+        if pos.line == end.line {
+            return inclusiveEnd ? pos.character <= end.character : pos.character < end.character
+        }
+        return true
+    }
 }
 
 public struct LSPLocation: Codable, Equatable, Hashable, Sendable {
@@ -77,6 +91,37 @@ public struct LSPLocation: Codable, Equatable, Hashable, Sendable {
     public init(uri: String, range: LSPRange) {
         self.uri = uri
         self.range = range
+    }
+
+    public static func isEquivalentURI(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs {
+            return true
+        }
+        guard let lhsURL = URL(string: lhs),
+              let rhsURL = URL(string: rhs),
+              lhsURL.isFileURL,
+              rhsURL.isFileURL
+        else {
+            return false
+        }
+        return canonicalFilePath(lhsURL) == canonicalFilePath(rhsURL)
+    }
+
+    private static func canonicalFilePath(_ url: URL) -> String {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+        #if os(macOS)
+        if resolved == "/private/tmp" || resolved.hasPrefix("/private/tmp/") {
+            return String(resolved.dropFirst("/private".count))
+        }
+        if resolved == "/private/var" || resolved.hasPrefix("/private/var/") {
+            return String(resolved.dropFirst("/private".count))
+        }
+        #endif
+        return resolved
+    }
+
+    public func matchesClick(uri clickedURI: String, oneBasedLine line: Int, column: Int) -> Bool {
+        Self.isEquivalentURI(uri, clickedURI) && range.contains(oneBasedLine: line, column: column)
     }
 }
 
@@ -527,6 +572,9 @@ public struct WorkspaceSymbolItem: Identifiable, Equatable, Sendable {
 
     public var kindLabel: String {
         switch kind {
+        case 2: return "Module"
+        case 3: return "Namespace"
+        case 4: return "Package"
         case 5: return "Class"
         case 6: return "Method"
         case 7: return "Property"
@@ -534,9 +582,69 @@ public struct WorkspaceSymbolItem: Identifiable, Equatable, Sendable {
         case 9: return "Constructor"
         case 10: return "Enum"
         case 11: return "Interface"
+        case 12: return "Function"
+        case 13: return "Variable"
+        case 14: return "Constant"
         case 22: return "EnumMember"
         case 23: return "Struct"
+        case 26: return "TypeParam"
         default: return "Symbol"
         }
+    }
+}
+
+public struct GenericLSPInitializeParams: Encodable, Sendable {
+    public let processId: Int
+    public let rootUri: String
+    public let workspaceFolders: [LSPWorkspaceFolder]
+    public let capabilities: JSONValue
+    public let initializationOptions: JSONValue?
+
+    public init(
+        processId: Int,
+        rootURL: URL,
+        initializationOptions: JSONValue? = nil
+    ) {
+        let standardized = rootURL.standardizedFileURL
+        let rootURI = standardized.absoluteString
+        let name = standardized.lastPathComponent.isEmpty ? "project" : standardized.lastPathComponent
+
+        self.processId = processId
+        self.rootUri = rootURI
+        self.workspaceFolders = [LSPWorkspaceFolder(uri: rootURI, name: name)]
+        self.capabilities = .object([
+            "workspace": .object([
+                "workspaceFolders": .bool(true),
+                "configuration": .bool(true),
+                "symbol": .object([
+                    "dynamicRegistration": .bool(false)
+                ])
+            ]),
+            "window": .object([
+                "workDoneProgress": .bool(true)
+            ]),
+            "textDocument": .object([
+                "synchronization": .object([
+                    "dynamicRegistration": .bool(false),
+                    "didSave": .bool(false)
+                ]),
+                "definition": .object([
+                    "linkSupport": .bool(true)
+                ]),
+                "implementation": .object([
+                    "linkSupport": .bool(true)
+                ]),
+                "typeHierarchy": .object([
+                    "dynamicRegistration": .bool(false)
+                ]),
+                "references": .object([
+                    "dynamicRegistration": .bool(false)
+                ]),
+                "documentSymbol": .object([
+                    "hierarchicalDocumentSymbolSupport": .bool(true)
+                ])
+            ])
+        ])
+        self.initializationOptions = initializationOptions
     }
 }

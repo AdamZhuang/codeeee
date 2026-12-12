@@ -4,12 +4,13 @@ public enum DocumentSourceOrigin: Equatable, Sendable {
     case workspaceFile
     case dependencySource(archiveName: String, dependencyKey: String, attachedSourcesJarPath: String?)
     case dependencyDecompiled(archiveName: String, dependencyKey: String)
+    case externalDependency(ecosystem: String, libraryLabel: String)
 
     public var isDependency: Bool {
         switch self {
         case .workspaceFile:
             return false
-        case .dependencySource, .dependencyDecompiled:
+        case .dependencySource, .dependencyDecompiled, .externalDependency:
             return true
         }
     }
@@ -21,6 +22,15 @@ public enum DocumentSourceOrigin: Equatable, Sendable {
         return false
     }
 
+    public var supportsAttachSourcesJar: Bool {
+        switch self {
+        case .dependencySource, .dependencyDecompiled:
+            return true
+        case .workspaceFile, .externalDependency:
+            return false
+        }
+    }
+
     public var badgeLabel: String? {
         switch self {
         case .workspaceFile:
@@ -29,12 +39,14 @@ public enum DocumentSourceOrigin: Equatable, Sendable {
             return attachedJarPath == nil ? "Dependency Source" : "Attached Source"
         case .dependencyDecompiled:
             return "Decompiled"
+        case .externalDependency(let ecosystem, _):
+            return ecosystem
         }
     }
 
     public var dependencyKey: String? {
         switch self {
-        case .workspaceFile:
+        case .workspaceFile, .externalDependency:
             return nil
         case .dependencySource(_, let key, _), .dependencyDecompiled(_, let key):
             return key
@@ -47,7 +59,87 @@ public enum DocumentSourceOrigin: Equatable, Sendable {
             return nil
         case .dependencySource(let name, _, _), .dependencyDecompiled(let name, _):
             return name
+        case .externalDependency(_, let libraryLabel):
+            return libraryLabel
         }
+    }
+
+    public static func classifyFileURL(_ fileURL: URL, projectRootURL: URL?) -> DocumentSourceOrigin {
+        let standardizedFile = fileURL.standardizedFileURL.resolvingSymlinksInPath()
+        let path = standardizedFile.path
+
+        if let nodePkg = extractNodeModulePackage(from: path) {
+            return .externalDependency(ecosystem: "Node Dependency", libraryLabel: nodePkg)
+        }
+        if let goMod = extractGoModule(from: path) {
+            return .externalDependency(ecosystem: "Go Module", libraryLabel: goMod)
+        }
+        if path.contains("/go/src/") || path.contains("/libexec/src/") {
+            return .externalDependency(ecosystem: "Go Stdlib", libraryLabel: standardizedFile.lastPathComponent)
+        }
+        if let pyPkg = extractPythonSitePackage(from: path) {
+            return .externalDependency(ecosystem: "Python Package", libraryLabel: pyPkg)
+        }
+        if path.contains("/typeshed-fallback/") {
+            return .externalDependency(ecosystem: "Python Stubs", libraryLabel: standardizedFile.lastPathComponent)
+        }
+        if path.contains("/.venv/") || path.contains("/venv/") {
+            return .externalDependency(ecosystem: "Python Virtualenv", libraryLabel: standardizedFile.lastPathComponent)
+        }
+        if path.contains("/cpython-") || path.contains("/Python.framework/") || path.contains("/lib/python") {
+            return .externalDependency(ecosystem: "Python Stdlib", libraryLabel: standardizedFile.lastPathComponent)
+        }
+
+        if let projectRootURL {
+            let rootPath = projectRootURL.standardizedFileURL.resolvingSymlinksInPath().path
+            let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            if path == rootPath || path.hasPrefix(rootPrefix) {
+                if path.contains("/vendor/") {
+                    return .externalDependency(ecosystem: "Go Vendor", libraryLabel: standardizedFile.lastPathComponent)
+                }
+                return .workspaceFile
+            }
+            return .externalDependency(ecosystem: "External Dependency", libraryLabel: standardizedFile.lastPathComponent)
+        }
+
+        return .workspaceFile
+    }
+
+    private static func extractNodeModulePackage(from path: String) -> String? {
+        guard let range = path.range(of: "/node_modules/", options: .backwards) else {
+            return nil
+        }
+        let remainder = path[range.upperBound...]
+        let components = remainder.split(separator: "/", omittingEmptySubsequences: true)
+        guard let first = components.first else { return nil }
+        if first.hasPrefix("@"), components.count >= 2 {
+            return "\(first)/\(components[1])"
+        }
+        return String(first)
+    }
+
+    private static func extractGoModule(from path: String) -> String? {
+        guard let range = path.range(of: "/pkg/mod/") else {
+            return nil
+        }
+        let remainder = path[range.upperBound...]
+        let components = remainder.split(separator: "/", omittingEmptySubsequences: true)
+        if let versionIdx = components.firstIndex(where: { $0.contains("@") }) {
+            return components[...versionIdx].joined(separator: "/")
+        }
+        return components.first.map(String.init)
+    }
+
+    private static func extractPythonSitePackage(from path: String) -> String? {
+        for marker in ["/site-packages/", "/dist-packages/"] {
+            if let range = path.range(of: marker) {
+                let remainder = path[range.upperBound...]
+                if let pkg = remainder.split(separator: "/", omittingEmptySubsequences: true).first {
+                    return String(pkg)
+                }
+            }
+        }
+        return nil
     }
 }
 

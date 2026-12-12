@@ -42,7 +42,7 @@ public struct StatusBarView: View {
             Spacer()
 
             if viewModel.project != nil {
-                jdtlsStatusView(palette: palette)
+                languageServerStatusView(palette: palette)
             }
 
             if let tab = viewModel.activeTab {
@@ -71,13 +71,18 @@ public struct StatusBarView: View {
     }
 
     @ViewBuilder
-    private func jdtlsStatusView(palette: ThemePalette) -> some View {
+    private func languageServerStatusView(palette: ThemePalette) -> some View {
+        let serverInfo = viewModel.activeServerStatus
+        let serverName = serverInfo?.language.serverDisplayName ?? "LSP"
+        let status = serverInfo?.status ?? .stopped
+        let fullText = status.displayText(serverName: serverName)
+
         HStack(spacing: 5) {
-            switch viewModel.jdtlsStatus {
+            switch status {
             case .starting, .indexing:
                 ProgressView()
                     .controlSize(.mini)
-                Text(viewModel.jdtlsStatus.displayText)
+                Text(fullText)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
@@ -85,14 +90,14 @@ public struct StatusBarView: View {
                 Circle()
                     .fill(.green)
                     .frame(width: 6, height: 6)
-                Text("JDT LS Ready")
+                Text("\(serverName) Ready")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
             case .unavailable, .failed:
                 Circle()
                     .fill(.orange)
                     .frame(width: 6, height: 6)
-                Text(viewModel.jdtlsStatus.displayText)
+                Text(fullText)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.orange)
                     .lineLimit(1)
@@ -100,6 +105,6 @@ public struct StatusBarView: View {
                 EmptyView()
             }
         }
-        .help(viewModel.jdtlsStatus.displayText)
+        .help(fullText)
     }
 }

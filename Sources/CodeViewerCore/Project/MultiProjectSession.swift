@@ -205,11 +205,66 @@ public final class ProjectWorkspaceSession: Identifiable {
     public var navigationHistory = NavigationHistory()
 
     public var indexedFiles: [IndexedFileEntry] = []
-    public var jdtlsStatus: JDTLSServiceStatus = .stopped
-    public var jdtlsService: JDTLSService?
-    public var jdtlsLifecycleTask: Task<Void, Never>?
+    public var languageServices: [SupportedLanguageID: any LanguageServerProtocol] = [:]
+    public var languageStatuses: [SupportedLanguageID: JDTLSServiceStatus] = [:]
+    public var languageLifecycleTasks: [SupportedLanguageID: Task<Void, Never>] = [:]
     public var fileIndexTask: Task<Void, Never>?
     public let attachedSourcesStore: AttachedSourcesStore
+
+    public var jdtlsStatus: JDTLSServiceStatus {
+        get { languageStatuses[.java] ?? .stopped }
+        set { languageStatuses[.java] = newValue }
+    }
+
+    public var jdtlsService: JDTLSService? {
+        get { languageServices[.java] as? JDTLSService }
+        set {
+            if let newValue {
+                languageServices[.java] = newValue
+            } else {
+                languageServices.removeValue(forKey: .java)
+            }
+        }
+    }
+
+    public var jdtlsLifecycleTask: Task<Void, Never>? {
+        get { languageLifecycleTasks[.java] }
+        set {
+            if let newValue {
+                languageLifecycleTasks[.java] = newValue
+            } else {
+                languageLifecycleTasks.removeValue(forKey: .java)
+            }
+        }
+    }
+
+    public func status(for language: SupportedLanguageID) -> JDTLSServiceStatus {
+        languageStatuses[language] ?? .stopped
+    }
+
+    public func activeServerStatus(for tab: DocumentTab?) -> (language: SupportedLanguageID, status: JDTLSServiceStatus)? {
+        if let tab,
+           let lang = LanguageDetector.languageServerKind(forMonacoLanguage: tab.language, uri: tab.uri) {
+            return (lang, languageStatuses[lang] ?? .stopped)
+        }
+        for lang in project.primaryLanguages {
+            if let status = languageStatuses[lang] {
+                return (lang, status)
+            }
+        }
+        if let firstActive = SupportedLanguageID.allCases.first(where: { languageStatuses[$0] != nil }),
+           let status = languageStatuses[firstActive] {
+            return (firstActive, status)
+        }
+        if let firstPrimary = project.primaryLanguages.first {
+            return (firstPrimary, .stopped)
+        }
+        return nil
+    }
+
+    public var primaryBadgeStatus: JDTLSServiceStatus {
+        activeServerStatus(for: activeTab)?.status ?? .stopped
+    }
 
     public var activeTab: DocumentTab? {
         guard let activeTabID else { return nil }

@@ -179,10 +179,18 @@ public enum ProjectFileIndexBuilder {
             "--glob", "!.nuxt/",
             "--glob", "!vendor/",
             "--glob", "!.settings/",
+            "--glob", "!__pycache__/",
+            "--glob", "!.pytest_cache/",
+            "--glob", "!.mypy_cache/",
+            "--glob", "!.ruff_cache/",
+            "--glob", "!.venv/",
+            "--glob", "!venv/",
             "--glob", "!.classpath",
             "--glob", "!.project",
             "--glob", "!.factorypath",
-            "--glob", "!*.class"
+            "--glob", "!*.class",
+            "--glob", "!*.pyc",
+            "--glob", "!*.pyo"
         ]
         process.currentDirectoryURL = rootURL
 

@@ -1,5 +1,32 @@
 import Foundation
 
+public enum SupportedLanguageID: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+    case java = "java"
+    case go = "go"
+    case python = "python"
+    case node = "node"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .java: return "Java"
+        case .go: return "Go"
+        case .python: return "Python"
+        case .node: return "Node.js"
+        }
+    }
+
+    public var serverDisplayName: String {
+        switch self {
+        case .java: return "JDT LS"
+        case .go: return "gopls"
+        case .python: return "Pyright"
+        case .node: return "TypeScript LS"
+        }
+    }
+}
+
 public enum LanguageDetector {
     public static func monacoLanguage(for fileURL: URL) -> String {
         let fileName = fileURL.lastPathComponent.lowercased()
@@ -16,6 +43,8 @@ public enum LanguageDetector {
             return "dockerfile"
         case "makefile":
             return "shell"
+        case "go.mod", "go.sum", "go.work", "pyproject.toml", "pipfile", "requirements.txt":
+            return "ini"
         default:
             break
         }
@@ -23,6 +52,14 @@ public enum LanguageDetector {
         switch ext {
         case "java":
             return "java"
+        case "go":
+            return "go"
+        case "py", "pyi", "pyw":
+            return "python"
+        case "js", "mjs", "cjs", "jsx":
+            return "javascript"
+        case "ts", "tsx", "mts", "cts":
+            return "typescript"
         case "kt", "kts":
             return "kotlin"
         case "groovy", "gradle":
@@ -47,12 +84,6 @@ public enum LanguageDetector {
             return "html"
         case "css", "scss", "less":
             return ext
-        case "js", "mjs", "cjs", "jsx":
-            return "javascript"
-        case "ts", "tsx":
-            return "typescript"
-        case "py":
-            return "python"
         case "swift":
             return "swift"
         case "c", "h":
@@ -61,6 +92,65 @@ public enum LanguageDetector {
             return "cpp"
         default:
             return "plaintext"
+        }
+    }
+
+    public static func lspLanguageID(for fileURL: URL) -> String {
+        let ext = fileURL.pathExtension.lowercased()
+        switch ext {
+        case "java":
+            return "java"
+        case "go":
+            return "go"
+        case "py", "pyi", "pyw":
+            return "python"
+        case "tsx":
+            return "typescriptreact"
+        case "jsx":
+            return "javascriptreact"
+        case "ts", "mts", "cts":
+            return "typescript"
+        case "js", "mjs", "cjs":
+            return "javascript"
+        default:
+            return monacoLanguage(for: fileURL)
+        }
+    }
+
+    public static func languageServerKind(for fileURL: URL) -> SupportedLanguageID? {
+        let ext = fileURL.pathExtension.lowercased()
+        switch ext {
+        case "java":
+            return .java
+        case "go":
+            return .go
+        case "py", "pyi", "pyw":
+            return .python
+        case "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts":
+            return .node
+        default:
+            return nil
+        }
+    }
+
+    public static func languageServerKind(forMonacoLanguage language: String, uri: String) -> SupportedLanguageID? {
+        if JDTURIParser.isJDTURI(uri) {
+            return .java
+        }
+        if let url = URL(string: uri), url.isFileURL, let byExt = languageServerKind(for: url) {
+            return byExt
+        }
+        switch language {
+        case "java":
+            return .java
+        case "go":
+            return .go
+        case "python":
+            return .python
+        case "javascript", "javascriptreact", "typescript", "typescriptreact":
+            return .node
+        default:
+            return nil
         }
     }
 }

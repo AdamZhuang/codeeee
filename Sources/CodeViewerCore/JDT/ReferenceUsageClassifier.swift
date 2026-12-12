@@ -64,7 +64,7 @@ public struct NavigationCandidateItem: Identifiable, Equatable, Sendable {
 public enum ReferenceUsageClassifier {
     public static func classify(lineText: String, oneBasedColumn: Int) -> UsageKind {
         let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("import ") || trimmed.hasPrefix("package ") {
+        if trimmed.hasPrefix("import ") || trimmed.hasPrefix("package ") || (trimmed.hasPrefix("from ") && trimmed.contains(" import ")) {
             return .importOrPackage
         }
 

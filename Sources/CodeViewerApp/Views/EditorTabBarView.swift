@@ -99,11 +99,17 @@ public struct EditorTabBarView: View {
 
             Spacer()
 
-            Button(tab.sourceOrigin.isDecompiled ? "Attach Sources…" : "Change Sources JAR…") {
-                viewModel.attachSourcesForActiveTab()
+            if tab.sourceOrigin.supportsAttachSourcesJar {
+                Button(tab.sourceOrigin.isDecompiled ? "Attach Sources…" : "Change Sources JAR…") {
+                    viewModel.attachSourcesForActiveTab()
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11, weight: .medium))
+            } else {
+                Text("Read-Only External Source")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.secondaryText)
             }
-            .buttonStyle(.link)
-            .font(.system(size: 11, weight: .medium))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)

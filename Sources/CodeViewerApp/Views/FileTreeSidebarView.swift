@@ -55,78 +55,50 @@ public struct FileTreeSidebarView: View {
     }
 
     private func headerBar(palette: ThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if let project = viewModel.project {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(project.name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-                        HStack(spacing: 4) {
-                            Text(project.buildSystem.displayTitle)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.primaryText)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(palette.elevatedBackground, in: Capsule())
-                                .overlay(Capsule().stroke(palette.border, lineWidth: 0.75))
-                            if !project.detectedMarkers.isEmpty {
-                                Text(project.detectedMarkers.map(\.rawValue).joined(separator: ", "))
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(palette.secondaryText)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                } else {
-                    Text(viewModel.sidebarViewMode.displayTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
-                }
-
-                Spacer()
-            }
-
+        HStack(spacing: 6) {
             if viewModel.project != nil {
-                HStack(spacing: 6) {
-                    SidebarModeSegmentedControl(
-                        selection: $viewModel.sidebarViewMode,
-                        palette: palette
-                    )
+                SidebarModeSegmentedControl(
+                    selection: $viewModel.sidebarViewMode,
+                    palette: palette
+                )
 
-                    Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-                    SidebarIconToggleButton(
-                        systemImage: viewModel.compactMiddlePackages && viewModel.sidebarViewMode == .project
-                            ? "square.stack.3d.up.fill"
-                            : "square.stack.3d.up",
-                        isActive: viewModel.sidebarViewMode == .project && viewModel.compactMiddlePackages,
-                        isDisabled: viewModel.sidebarViewMode == .files,
-                        palette: palette,
-                        helpText: viewModel.sidebarViewMode == .files
-                            ? "Compact Middle Packages (switch to Project view to enable)"
-                            : (viewModel.compactMiddlePackages
-                                ? "Compact Middle Packages: On (click to expand directories level by level)"
-                                : "Compact Middle Packages: Off (click to fold single-child package chains like a.b.c)")
-                    ) {
-                        viewModel.compactMiddlePackages.toggle()
-                    }
-
-                    SidebarIconToggleButton(
-                        systemImage: "arrow.clockwise",
-                        isActive: false,
-                        isDisabled: false,
-                        palette: palette,
-                        helpText: "Reload file tree"
-                    ) {
-                        viewModel.reloadProjectTree(preserveExpandedState: true)
-                    }
+                SidebarIconToggleButton(
+                    systemImage: viewModel.compactMiddlePackages && viewModel.sidebarViewMode == .project
+                        ? "square.stack.3d.up.fill"
+                        : "square.stack.3d.up",
+                    isActive: viewModel.sidebarViewMode == .project && viewModel.compactMiddlePackages,
+                    isDisabled: viewModel.sidebarViewMode == .files,
+                    palette: palette,
+                    helpText: viewModel.sidebarViewMode == .files
+                        ? "Compact Middle Packages (switch to Project view to enable)"
+                        : (viewModel.compactMiddlePackages
+                            ? "Compact Middle Packages: On (click to expand directories level by level)"
+                            : "Compact Middle Packages: Off (click to fold single-child package chains like a.b.c)")
+                ) {
+                    viewModel.compactMiddlePackages.toggle()
                 }
+
+                SidebarIconToggleButton(
+                    systemImage: "arrow.clockwise",
+                    isActive: false,
+                    isDisabled: false,
+                    palette: palette,
+                    helpText: "Reload file tree"
+                ) {
+                    viewModel.reloadProjectTree(preserveExpandedState: true)
+                }
+            } else {
+                Text(viewModel.sidebarViewMode.displayTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                Spacer()
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .frame(height: 34)
+        .background(palette.chromeBackground)
     }
 }
 
@@ -362,10 +334,17 @@ private struct FileTreeRowView: View {
         if lower.hasSuffix(".java") {
             return "cup.and.saucer.fill"
         }
+        if lower.hasSuffix(".go") || lower.hasSuffix(".py") || lower.hasSuffix(".pyi")
+            || lower.hasSuffix(".ts") || lower.hasSuffix(".tsx") || lower.hasSuffix(".mts") || lower.hasSuffix(".cts")
+            || lower.hasSuffix(".js") || lower.hasSuffix(".jsx") || lower.hasSuffix(".mjs") || lower.hasSuffix(".cjs") {
+            return "curlybraces"
+        }
         if lower == "pom.xml" || lower.hasSuffix(".xml") {
             return "chevron.left.forwardslash.chevron.right"
         }
-        if lower.hasSuffix(".gradle") || lower.hasSuffix(".gradle.kts") {
+        if lower.hasSuffix(".gradle") || lower.hasSuffix(".gradle.kts")
+            || lower == "go.mod" || lower == "go.work" || lower == "package.json"
+            || lower == "tsconfig.json" || lower == "pyproject.toml" || lower == "requirements.txt" {
             return "gearshape.fill"
         }
         if lower.hasSuffix(".md") {
@@ -385,7 +364,21 @@ private struct FileTreeRowView: View {
         if lower.hasSuffix(".java") {
             return .orange
         }
-        if lower == "pom.xml" || lower.hasSuffix(".gradle") || lower.hasSuffix(".gradle.kts") {
+        if lower.hasSuffix(".go") {
+            return .cyan
+        }
+        if lower.hasSuffix(".py") || lower.hasSuffix(".pyi") {
+            return .green
+        }
+        if lower.hasSuffix(".ts") || lower.hasSuffix(".tsx") || lower.hasSuffix(".mts") || lower.hasSuffix(".cts") {
+            return .blue
+        }
+        if lower.hasSuffix(".js") || lower.hasSuffix(".jsx") || lower.hasSuffix(".mjs") || lower.hasSuffix(".cjs") {
+            return .yellow
+        }
+        if lower == "pom.xml" || lower.hasSuffix(".gradle") || lower.hasSuffix(".gradle.kts")
+            || lower == "go.mod" || lower == "go.work" || lower == "package.json"
+            || lower == "tsconfig.json" || lower == "pyproject.toml" {
             return .teal
         }
         return palette.secondaryText

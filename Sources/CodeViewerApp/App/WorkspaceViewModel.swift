@@ -64,8 +64,16 @@ public final class WorkspaceViewModel {
     public private(set) var lastClickEvent: EditorClickEvent?
     public private(set) var statusBannerMessage: String?
 
+    public var activeServerStatus: (language: SupportedLanguageID, status: JDTLSServiceStatus)? {
+        sessionCoordinator.activeSession?.activeServerStatus(for: activeTab)
+    }
+
+    public var activeServerName: String {
+        activeServerStatus?.language.serverDisplayName ?? "LSP"
+    }
+
     public var jdtlsStatus: JDTLSServiceStatus {
-        get { sessionCoordinator.activeSession?.jdtlsStatus ?? .stopped }
+        get { activeServerStatus?.status ?? .stopped }
         set { sessionCoordinator.activeSession?.jdtlsStatus = newValue }
     }
 
@@ -144,7 +152,6 @@ public final class WorkspaceViewModel {
 
     private var activeNavigationTask: Task<Void, Never>?
     private var globalSearchTask: Task<Void, Never>?
-    private var jdtlsService: JDTLSService? { sessionCoordinator.activeSession?.jdtlsService }
     private var attachedSourcesStore: AttachedSourcesStore? { sessionCoordinator.activeSession?.attachedSourcesStore }
     private let textSearchService = GlobalTextSearchService()
 
@@ -237,8 +244,8 @@ public final class WorkspaceViewModel {
 
     public func openProjectPanel() {
         let panel = NSOpenPanel()
-        panel.title = "Open Java Project"
-        panel.message = "Select a local Java / Maven / Gradle project folder"
+        panel.title = "Open Project"
+        panel.message = "Select a local Java, Go, Python, or Node.js project folder"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
@@ -276,7 +283,7 @@ public final class WorkspaceViewModel {
             reloadProjectTree(rootURL: detected.rootURL)
             rebuildFileIndex(for: session)
             showBanner("Opened \(detected.name) (\(detected.buildSystem.displayTitle))")
-            startJDTLS(for: session)
+            startDetectedLanguageServers(for: session)
         } catch {
             showBanner(error.localizedDescription)
         }
@@ -320,11 +327,21 @@ public final class WorkspaceViewModel {
         }
 
         closedSession.fileIndexTask?.cancel()
-        closedSession.jdtlsLifecycleTask?.cancel()
-        if let service = closedSession.jdtlsService {
-            closedSession.jdtlsService = nil
+        for task in closedSession.languageLifecycleTasks.values {
+            task.cancel()
+        }
+        closedSession.languageLifecycleTasks.removeAll()
+        let servicesToShutdown = Array(closedSession.languageServices.values)
+        closedSession.languageServices.removeAll()
+        if !servicesToShutdown.isEmpty {
             Task {
-                await service.shutdown()
+                await withTaskGroup(of: Void.self) { group in
+                    for service in servicesToShutdown {
+                        group.addTask {
+                            await service.shutdown()
+                        }
+                    }
+                }
             }
         }
 
@@ -380,14 +397,15 @@ public final class WorkspaceViewModel {
     }
 
     public func shutdownAllSessions() async {
-        var services: [JDTLSService] = []
+        var services: [any LanguageServerProtocol] = []
         for session in sessions {
             session.fileIndexTask?.cancel()
-            session.jdtlsLifecycleTask?.cancel()
-            if let service = session.jdtlsService {
-                session.jdtlsService = nil
-                services.append(service)
+            for task in session.languageLifecycleTasks.values {
+                task.cancel()
             }
+            session.languageLifecycleTasks.removeAll()
+            services.append(contentsOf: session.languageServices.values)
+            session.languageServices.removeAll()
         }
         await withTaskGroup(of: Void.self) { group in
             for service in services {
@@ -499,7 +517,8 @@ public final class WorkspaceViewModel {
         do {
             let content = try DocumentFileReader.readText(at: standardized)
             let language = LanguageDetector.monacoLanguage(for: standardized)
-            let subtitle = relativePath(of: standardized)
+            let origin = DocumentSourceOrigin.classifyFileURL(standardized, projectRootURL: project?.rootURL)
+            let subtitle = displaySubtitle(of: standardized, origin: origin)
             let newTab = DocumentTab(
                 uri: uri,
                 fileURL: standardized,
@@ -507,7 +526,7 @@ public final class WorkspaceViewModel {
                 subtitle: subtitle,
                 language: language,
                 content: content,
-                sourceOrigin: .workspaceFile,
+                sourceOrigin: origin,
                 cursorLine: destination.line,
                 cursorColumn: destination.column,
                 scrollTop: destination.scrollTop
@@ -520,7 +539,7 @@ public final class WorkspaceViewModel {
 
             tabs.append(newTab)
             activateTab(newTab, line: destination.line, column: destination.column, scrollTop: scrollTop)
-            notifyJDTLSOpened(tab: newTab)
+            notifyLanguageServerOpened(tab: newTab)
         } catch {
             showBanner(error.localizedDescription)
         }
@@ -609,11 +628,15 @@ public final class WorkspaceViewModel {
     private func applyTabMutation(_ result: TabMutationResult) {
         tabs = result.tabs
 
-        if !result.closedURIs.isEmpty, let jdtlsService {
+        if !result.closedURIs.isEmpty, let session = activeSession {
             let urisToClose = result.closedURIs
+            let servicesSnapshot = session.languageServices
             Task {
                 for uri in urisToClose {
-                    await jdtlsService.didCloseDocument(uri: uri)
+                    if let lang = LanguageDetector.languageServerKind(forMonacoLanguage: "", uri: uri),
+                       let service = servicesSnapshot[lang] {
+                        await service.didCloseDocument(uri: uri)
+                    }
                 }
             }
         }
@@ -697,25 +720,28 @@ public final class WorkspaceViewModel {
     }
 
     public func goToDefinition(uri: String, line: Int, column: Int) {
-        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        guard let (service, lang) = readyLanguageServerOrShowBanner(forURI: uri) else { return }
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
-        if jdtlsStatus.isIndexingOrStarting {
-            showIndexingNoticeNearCursor()
+        let serverStatus = activeSession?.status(for: lang) ?? .stopped
+        if serverStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor(for: lang, status: serverStatus)
         }
         let symbolHint = wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
-        runNavigationTask { [weak self] in
+        runNavigationTask(for: lang) { [weak self] in
             guard let self else { return }
-            let locations = try await jdtlsService.definition(uri: uri, line: line, column: column)
+            let locations = try await service.definition(uri: uri, line: line, column: column)
             guard !Task.isCancelled else { return }
 
             if locations.isEmpty {
-                if !self.jdtlsStatus.isIndexingOrStarting,
-                   await jdtlsService.isCursorOnDeclarationIdentifier(uri: uri, line: line, column: column) {
+                let currentStatus = self.activeSession?.status(for: lang) ?? .stopped
+                if !currentStatus.isIndexingOrStarting,
+                   await service.isCursorOnDeclarationIdentifier(uri: uri, line: line, column: column) {
                     await self.executeShowUsages(
-                        jdtlsService: jdtlsService,
+                        service: service,
+                        language: lang,
                         uri: uri,
                         line: line,
                         column: column,
@@ -723,52 +749,20 @@ public final class WorkspaceViewModel {
                     )
                     return
                 }
-                self.showEmptyNavigationResult("Cannot find declaration to go to")
+                self.showEmptyNavigationResult("Cannot find declaration to go to", for: lang)
                 return
             }
 
-            let target = locations[0]
-            // IDEA behavior: Cmd+Click / Cmd+B on a declaration itself shows its usages
-            if locations.count == 1,
-               target.uri == uri,
-               Self.isClickOnSameDeclaration(line: line, column: column, targetRange: target.range) {
+            // IDEA behavior: Cmd+Click / Cmd+B on a declaration itself shows its usages.
+            if locations.contains(where: { $0.matchesClick(uri: uri, oneBasedLine: line, column: column) }) {
                 await self.executeShowUsages(
-                    jdtlsService: jdtlsService,
+                    service: service,
+                    language: lang,
                     uri: uri,
                     line: line,
                     column: column,
                     symbolTitle: symbolHint
                 )
-                return
-            }
-
-            await self.navigateToLSPLocation(target, recordHistory: true)
-        }
-    }
-
-    public func goToImplementationsAtCursor() {
-        guard let tab = activeTab else { return }
-        editorController.pulseClick(line: tab.cursorLine, column: tab.cursorColumn)
-        goToImplementations(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
-    }
-
-    public func goToImplementations(uri: String, line: Int, column: Int) {
-        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
-        dismissSymbolPopup()
-
-        recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
-        if jdtlsStatus.isIndexingOrStarting {
-            showIndexingNoticeNearCursor()
-        }
-        let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
-
-        runNavigationTask { [weak self] in
-            guard let self else { return }
-            let locations = try await jdtlsService.implementations(uri: uri, line: line, column: column)
-            guard !Task.isCancelled else { return }
-
-            if locations.isEmpty {
-                self.showEmptyNavigationResult("No implementations found")
                 return
             }
 
@@ -781,7 +775,56 @@ public final class WorkspaceViewModel {
                 from: locations,
                 classifyUsages: false,
                 subtitleHints: Array(repeating: nil, count: locations.count),
-                jdtlsService: jdtlsService
+                service: service
+            )
+            guard !Task.isCancelled else { return }
+
+            self.symbolPopupState = SymbolPopupState(
+                kind: .definitions,
+                symbolTitle: symbolHint,
+                allItems: items,
+                anchorRect: self.lastCursorAnchor
+            )
+        }
+    }
+
+    public func goToImplementationsAtCursor() {
+        guard let tab = activeTab else { return }
+        editorController.pulseClick(line: tab.cursorLine, column: tab.cursorColumn)
+        goToImplementations(uri: tab.uri, line: tab.cursorLine, column: tab.cursorColumn)
+    }
+
+    public func goToImplementations(uri: String, line: Int, column: Int) {
+        guard let (service, lang) = readyLanguageServerOrShowBanner(forURI: uri) else { return }
+        dismissSymbolPopup()
+
+        recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
+        let serverStatus = activeSession?.status(for: lang) ?? .stopped
+        if serverStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor(for: lang, status: serverStatus)
+        }
+        let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
+
+        runNavigationTask(for: lang) { [weak self] in
+            guard let self else { return }
+            let locations = try await service.implementations(uri: uri, line: line, column: column)
+            guard !Task.isCancelled else { return }
+
+            if locations.isEmpty {
+                self.showEmptyNavigationResult("No implementations found", for: lang)
+                return
+            }
+
+            if locations.count == 1 {
+                await self.navigateToLSPLocation(locations[0], recordHistory: true)
+                return
+            }
+
+            let items = await self.buildCandidateItems(
+                from: locations,
+                classifyUsages: false,
+                subtitleHints: Array(repeating: nil, count: locations.count),
+                service: service
             )
             guard !Task.isCancelled else { return }
 
@@ -801,22 +844,23 @@ public final class WorkspaceViewModel {
     }
 
     public func goToSuperMethod(uri: String, line: Int, column: Int) {
-        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        guard let (service, lang) = readyLanguageServerOrShowBanner(forURI: uri) else { return }
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
-        if jdtlsStatus.isIndexingOrStarting {
-            showIndexingNoticeNearCursor()
+        let serverStatus = activeSession?.status(for: lang) ?? .stopped
+        if serverStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor(for: lang, status: serverStatus)
         }
         let symbolTitle = wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
-        runNavigationTask { [weak self] in
+        runNavigationTask(for: lang) { [weak self] in
             guard let self else { return }
-            let targets = try await jdtlsService.superTargets(uri: uri, line: line, column: column)
+            let targets = try await service.superTargets(uri: uri, line: line, column: column)
             guard !Task.isCancelled else { return }
 
             if targets.isEmpty {
-                self.showEmptyNavigationResult("No super method or superclass found")
+                self.showEmptyNavigationResult("No super method or superclass found", for: lang)
                 return
             }
 
@@ -829,7 +873,7 @@ public final class WorkspaceViewModel {
                 from: targets.map(\.location),
                 classifyUsages: false,
                 subtitleHints: targets.map(\.typeName),
-                jdtlsService: jdtlsService
+                service: service
             )
             guard !Task.isCancelled else { return }
 
@@ -850,19 +894,21 @@ public final class WorkspaceViewModel {
     }
 
     public func showUsages(uri: String, line: Int, column: Int, symbolTitle: String? = nil) {
-        guard let jdtlsService = readyJDTLSOrShowBanner() else { return }
+        guard let (service, lang) = readyLanguageServerOrShowBanner(forURI: uri) else { return }
         dismissSymbolPopup()
 
         recordCursorAnchorBeforeNavigation(uri: uri, line: line, column: column)
-        if jdtlsStatus.isIndexingOrStarting {
-            showIndexingNoticeNearCursor()
+        let serverStatus = activeSession?.status(for: lang) ?? .stopped
+        if serverStatus.isIndexingOrStarting {
+            showIndexingNoticeNearCursor(for: lang, status: serverStatus)
         }
         let resolvedTitle = symbolTitle ?? wordAt(uri: uri, line: line, column: column) ?? "symbol"
 
-        runNavigationTask { [weak self] in
+        runNavigationTask(for: lang) { [weak self] in
             guard let self else { return }
             await self.executeShowUsages(
-                jdtlsService: jdtlsService,
+                service: service,
+                language: lang,
                 uri: uri,
                 line: line,
                 column: column,
@@ -1080,7 +1126,7 @@ public final class WorkspaceViewModel {
                 globalSearch.textTotalCount = 0
                 globalSearch.textTruncated = false
                 if project == nil {
-                    globalSearch.statusNote = "Open a Java project first."
+                    globalSearch.statusNote = "Open a project first."
                 }
                 return
             }
@@ -1123,51 +1169,95 @@ public final class WorkspaceViewModel {
                 globalSearch.symbolMatches = []
                 return
             }
-            guard let jdtlsService else {
+            guard let session = activeSession else {
                 globalSearch.isSearching = false
                 globalSearch.symbolMatches = []
-                globalSearch.statusNote = "Open a Java project to query JDT LS symbols."
+                globalSearch.statusNote = "Open a project first to query workspace symbols."
                 return
             }
 
+            let activeServices = Array(session.languageServices.values)
+            if activeServices.isEmpty {
+                globalSearch.isSearching = false
+                globalSearch.symbolMatches = []
+                globalSearch.statusNote = "Open a Java, Go, Python, or Node.js file to activate symbol search."
+                return
+            }
+
+            let anyIndexing = session.languageStatuses.values.contains(where: \.isIndexingOrStarting)
             globalSearch.isSearching = true
             globalSearchTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(140))
                 guard !Task.isCancelled, let self else { return }
-                do {
-                    let symbols = try await jdtlsService.workspaceSymbols(query: trimmed)
-                    guard !Task.isCancelled else { return }
-                    self.globalSearch.isSearching = false
-                    self.globalSearch.symbolMatches = Array(symbols.prefix(120))
-                    self.globalSearch.selectedIndex = 0
-                    if symbols.isEmpty && self.jdtlsStatus.isIndexingOrStarting {
-                        self.globalSearch.statusNote = "Java Language Server is still indexing…"
+
+                let mergedSymbols = await withTaskGroup(of: [WorkspaceSymbolItem].self) { group in
+                    for service in activeServices {
+                        group.addTask {
+                            (try? await service.workspaceSymbols(query: trimmed)) ?? []
+                        }
                     }
-                } catch is CancellationError {
-                    // Cancelled by newer keystroke
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self.globalSearch.isSearching = false
-                    self.globalSearch.statusNote = self.jdtlsStatus.isIndexingOrStarting
-                        ? "Java Language Server is still indexing…"
-                        : error.localizedDescription
+                    var collected: [WorkspaceSymbolItem] = []
+                    for await batch in group {
+                        collected.append(contentsOf: batch)
+                    }
+                    return collected
+                }
+
+                guard !Task.isCancelled else { return }
+                let lowerQuery = trimmed.lowercased()
+                var seenIDs: Set<String> = []
+                let deduplicated = mergedSymbols
+                    .filter { seenIDs.insert($0.id).inserted }
+                    .sorted { lhs, rhs in
+                        let lhsExact = lhs.name.lowercased() == lowerQuery
+                        let rhsExact = rhs.name.lowercased() == lowerQuery
+                        if lhsExact != rhsExact { return lhsExact }
+                        let lhsPrefix = lhs.name.lowercased().hasPrefix(lowerQuery)
+                        let rhsPrefix = rhs.name.lowercased().hasPrefix(lowerQuery)
+                        if lhsPrefix != rhsPrefix { return lhsPrefix }
+                        if lhs.isDependency != rhs.isDependency { return !lhs.isDependency }
+                        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                    }
+
+                self.globalSearch.isSearching = false
+                self.globalSearch.symbolMatches = Array(deduplicated.prefix(120))
+                self.globalSearch.selectedIndex = 0
+                if deduplicated.isEmpty && anyIndexing {
+                    self.globalSearch.statusNote = "Language Server is still indexing…"
                 }
             }
         }
     }
 
-    // MARK: - Private Navigation & JDT LS Helpers
+    // MARK: - Private Navigation & Multi-Language LSP Helpers
 
-    private func readyJDTLSOrShowBanner() -> JDTLSService? {
-        guard let jdtlsService else {
-            showBanner("Open a Java project first to use code navigation")
+    private func readyLanguageServerOrShowBanner(
+        forURI uri: String
+    ) -> (service: any LanguageServerProtocol, language: SupportedLanguageID)? {
+        guard let session = activeSession else {
+            showBanner("Open a project first to use code navigation")
             return nil
         }
-        if case .unavailable(let reason) = jdtlsStatus {
-            showBanner("JDT LS unavailable: \(reason)")
+
+        let monacoLang = tabs.first(where: { $0.uri == uri })?.language ?? ""
+        guard let language = LanguageDetector.languageServerKind(forMonacoLanguage: monacoLang, uri: uri) else {
+            showBanner("Code navigation is supported for Java, Go, Python, and JS/TS files")
             return nil
         }
-        return jdtlsService
+
+        let service: any LanguageServerProtocol
+        if let existing = session.languageServices[language] {
+            service = existing
+        } else {
+            service = ensureLanguageServerStarted(for: language, in: session)
+        }
+
+        let status = session.status(for: language)
+        if case .unavailable(let reason) = status {
+            showBanner("\(language.serverDisplayName) unavailable: \(reason)")
+            return nil
+        }
+        return (service, language)
     }
 
     private func recordCursorAnchorBeforeNavigation(uri: String, line: Int, column: Int) {
@@ -1185,7 +1275,10 @@ public final class WorkspaceViewModel {
         )
     }
 
-    private func runNavigationTask(_ operation: @escaping @MainActor () async throws -> Void) {
+    private func runNavigationTask(
+        for language: SupportedLanguageID,
+        _ operation: @escaping @MainActor () async throws -> Void
+    ) {
         activeNavigationTask?.cancel()
         isNavigatingDefinition = true
 
@@ -1200,10 +1293,14 @@ public final class WorkspaceViewModel {
                 try await operation()
             } catch is CancellationError {
                 // Superseded by a newer navigation request.
+            } catch let capError as LanguageServerCapabilityError {
+                guard !Task.isCancelled else { return }
+                self.showBanner(capError.localizedDescription)
             } catch {
                 guard !Task.isCancelled else { return }
-                if self.jdtlsStatus.isIndexingOrStarting {
-                    self.showBanner("Java Language Server is still indexing…")
+                let status = self.activeSession?.status(for: language) ?? .stopped
+                if status.isIndexingOrStarting {
+                    self.showBanner("\(language.serverDisplayName) is still indexing…")
                 } else {
                     self.showBanner("Navigation failed: \(error.localizedDescription)")
                 }
@@ -1212,14 +1309,15 @@ public final class WorkspaceViewModel {
     }
 
     private func executeShowUsages(
-        jdtlsService: JDTLSService,
+        service: any LanguageServerProtocol,
+        language: SupportedLanguageID,
         uri: String,
         line: Int,
         column: Int,
         symbolTitle: String
     ) async {
         do {
-            let locations = try await jdtlsService.references(
+            let locations = try await service.references(
                 uri: uri,
                 line: line,
                 column: column,
@@ -1228,7 +1326,7 @@ public final class WorkspaceViewModel {
             guard !Task.isCancelled else { return }
 
             if locations.isEmpty {
-                showEmptyNavigationResult("No usages found for \(symbolTitle)")
+                showEmptyNavigationResult("No usages found for \(symbolTitle)", for: language)
                 return
             }
 
@@ -1236,7 +1334,7 @@ public final class WorkspaceViewModel {
                 from: locations,
                 classifyUsages: true,
                 subtitleHints: Array(repeating: nil, count: locations.count),
-                jdtlsService: jdtlsService
+                service: service
             )
             guard !Task.isCancelled else { return }
 
@@ -1252,24 +1350,26 @@ public final class WorkspaceViewModel {
             // Cancelled by newer request.
         } catch {
             guard !Task.isCancelled else { return }
-            if jdtlsStatus.isIndexingOrStarting {
-                showBanner("Java Language Server is still indexing…")
+            let status = activeSession?.status(for: language) ?? .stopped
+            if status.isIndexingOrStarting {
+                showBanner("\(language.serverDisplayName) is still indexing…")
             } else {
                 showBanner("Show Usages failed: \(error.localizedDescription)")
             }
         }
     }
 
-    private func showEmptyNavigationResult(_ fallbackMessage: String) {
-        if jdtlsStatus.isIndexingOrStarting {
-            showIndexingNoticeNearCursor()
+    private func showEmptyNavigationResult(_ fallbackMessage: String, for language: SupportedLanguageID) {
+        let status = activeSession?.status(for: language) ?? .stopped
+        if status.isIndexingOrStarting {
+            showIndexingNoticeNearCursor(for: language, status: status)
         } else {
             showBanner(fallbackMessage)
         }
     }
 
-    private func showIndexingNoticeNearCursor() {
-        let message = "正在建立项目索引（\(jdtlsStatus.progressDetail)），索引完成后可跳转"
+    private func showIndexingNoticeNearCursor(for language: SupportedLanguageID, status: JDTLSServiceStatus) {
+        let message = "正在启动/索引 \(language.serverDisplayName)（\(status.progressDetail)），完成后可跳转"
         indexingNotice = IndexingNoticeState(message: message, anchorRect: lastCursorAnchor)
         showBanner(message)
         indexingNoticeClearTask?.cancel()
@@ -1280,27 +1380,11 @@ public final class WorkspaceViewModel {
         }
     }
 
-    private static func isClickOnSameDeclaration(
-        line: Int,
-        column: Int,
-        targetRange: LSPRange
-    ) -> Bool {
-        let startLine = targetRange.start.oneBasedLine
-        let endLine = targetRange.end.oneBasedLine
-        let startCol = targetRange.start.oneBasedColumn
-        let endCol = targetRange.end.oneBasedColumn
-        guard startLine == line else { return false }
-        if endLine == startLine {
-            return column >= startCol && column <= max(startCol, endCol)
-        }
-        return true
-    }
-
     private func buildCandidateItems(
         from locations: [LSPLocation],
         classifyUsages: Bool,
         subtitleHints: [String?],
-        jdtlsService: JDTLSService
+        service: any LanguageServerProtocol
     ) async -> [NavigationCandidateItem] {
         var textCache: [String: [String]] = [:]
         for tab in tabs {
@@ -1314,17 +1398,17 @@ public final class WorkspaceViewModel {
             let uri = location.uri
             let lineNum = location.range.start.oneBasedLine
             let colNum = location.range.start.oneBasedColumn
-            let isDep = JDTURIParser.isJDTURI(uri)
+            let isJDT = JDTURIParser.isJDTURI(uri)
 
             let lines: [String]
             if let cached = textCache[uri] {
                 lines = cached
-            } else if isDep {
+            } else if isJDT {
                 if let parsed = JDTURIParser.parse(uri),
                    let attachedJar = attachedSourcesStore?.sourcesJarURL(for: parsed.dependencyKey),
                    let extracted = try? SourcesJarReader.extractSource(from: attachedJar, for: parsed) {
                     lines = extracted.components(separatedBy: .newlines)
-                } else if let contents = try? await jdtlsService.classFileContents(uri: uri) {
+                } else if let contents = try? await service.classFileContents(uri: uri) {
                     lines = contents.components(separatedBy: .newlines)
                 } else {
                     lines = []
@@ -1346,15 +1430,20 @@ public final class WorkspaceViewModel {
 
             let fileName: String
             let displayPath: String
+            let isDep: Bool
             if let parsed = JDTURIParser.parse(uri) {
                 fileName = parsed.className
                 displayPath = parsed.virtualDisplayPath
+                isDep = true
             } else if let url = URL(string: uri), url.isFileURL {
+                let origin = DocumentSourceOrigin.classifyFileURL(url, projectRootURL: project?.rootURL)
                 fileName = url.lastPathComponent
-                displayPath = relativePath(of: url)
+                displayPath = displaySubtitle(of: url, origin: origin)
+                isDep = origin.isDependency
             } else {
                 fileName = uri
                 displayPath = uri
+                isDep = false
             }
 
             let hint = index < subtitleHints.count ? subtitleHints[index] : nil
@@ -1403,58 +1492,95 @@ public final class WorkspaceViewModel {
         return String(utf16CodeUnits: Array(utf16[start...end]), count: end - start + 1)
     }
 
-    private func startJDTLS(for session: ProjectWorkspaceSession) {
-        session.jdtlsLifecycleTask?.cancel()
-        let previousService = session.jdtlsService
-        let rootURL = session.project.rootURL
-        let service = JDTLSService(
-            onStatusChange: { [weak self, weak session] status in
-                Task { @MainActor [weak self, weak session] in
-                    guard let self, let session else { return }
-                    self.handleJDTLSStatusChange(status, for: session)
-                }
-            }
-        )
-        session.jdtlsService = service
-        session.jdtlsStatus = .starting
-
-        session.jdtlsLifecycleTask = Task {
-            if let previousService {
-                await previousService.shutdown()
-            }
-            guard !Task.isCancelled else { return }
-            await service.start(projectRootURL: rootURL)
-            guard !Task.isCancelled else { return }
-            await syncOpenedTabsToJDTLS(service: service, tabs: session.tabs)
+    private func startDetectedLanguageServers(for session: ProjectWorkspaceSession) {
+        for language in session.project.primaryLanguages {
+            _ = ensureLanguageServerStarted(for: language, in: session)
         }
     }
 
-    private func handleJDTLSStatusChange(_ status: JDTLSServiceStatus, for session: ProjectWorkspaceSession) {
-        session.jdtlsStatus = status
+    @discardableResult
+    private func ensureLanguageServerStarted(
+        for language: SupportedLanguageID,
+        in session: ProjectWorkspaceSession
+    ) -> any LanguageServerProtocol {
+        if let existing = session.languageServices[language] {
+            return existing
+        }
+
+        session.languageLifecycleTasks[language]?.cancel()
+        let rootURL = session.project.rootURL
+        let onStatus: @Sendable (JDTLSServiceStatus) -> Void = { [weak self, weak session] status in
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session else { return }
+                self.handleLanguageStatusChange(status, language: language, for: session)
+            }
+        }
+
+        let service: any LanguageServerProtocol
+        switch language {
+        case .java:
+            service = JDTLSService(onStatusChange: onStatus)
+        case .go, .python, .node:
+            service = GenericLSPService(language: language, onStatusChange: onStatus)
+        }
+
+        session.languageServices[language] = service
+        session.languageStatuses[language] = .starting
+
+        session.languageLifecycleTasks[language] = Task {
+            await service.start(projectRootURL: rootURL)
+            guard !Task.isCancelled else { return }
+            await syncOpenedTabsToLanguageServer(service: service, tabs: session.tabs)
+        }
+        return service
+    }
+
+    private func handleLanguageStatusChange(
+        _ status: JDTLSServiceStatus,
+        language: SupportedLanguageID,
+        for session: ProjectWorkspaceSession
+    ) {
+        session.languageStatuses[language] = status
         if status.isReady {
-            if activeSessionID == session.id {
+            if activeSessionID == session.id, activeServerStatus?.language == language {
                 indexingNoticeClearTask?.cancel()
                 indexingNotice = nil
             }
-            if let service = session.jdtlsService {
+            if let service = session.languageServices[language] {
                 let tabsSnapshot = session.tabs
                 Task {
-                    await syncOpenedTabsToJDTLS(service: service, tabs: tabsSnapshot)
+                    await syncOpenedTabsToLanguageServer(service: service, tabs: tabsSnapshot)
                 }
             }
         }
     }
 
-    private func syncOpenedTabsToJDTLS(service: JDTLSService, tabs: [DocumentTab]) async {
+    private func syncOpenedTabsToLanguageServer(service: any LanguageServerProtocol, tabs: [DocumentTab]) async {
+        let targetLang = service.language
         for tab in tabs {
-            await service.didOpenDocument(uri: tab.uri, languageID: tab.language, text: tab.content)
+            guard LanguageDetector.languageServerKind(forMonacoLanguage: tab.language, uri: tab.uri) == targetLang else {
+                continue
+            }
+            let lspLangID: String
+            if let fileURL = tab.fileURL {
+                lspLangID = LanguageDetector.lspLanguageID(for: fileURL)
+            } else {
+                lspLangID = tab.language
+            }
+            await service.didOpenDocument(uri: tab.uri, languageID: lspLangID, text: tab.content)
         }
     }
 
-    private func notifyJDTLSOpened(tab: DocumentTab) {
-        guard let jdtlsService else { return }
+    private func notifyLanguageServerOpened(tab: DocumentTab) {
+        guard let session = activeSession,
+              let lang = LanguageDetector.languageServerKind(forMonacoLanguage: tab.language, uri: tab.uri)
+        else {
+            return
+        }
+        let service = ensureLanguageServerStarted(for: lang, in: session)
+        let lspLangID = tab.fileURL.map { LanguageDetector.lspLanguageID(for: $0) } ?? tab.language
         Task {
-            await jdtlsService.didOpenDocument(uri: tab.uri, languageID: tab.language, text: tab.content)
+            await service.didOpenDocument(uri: tab.uri, languageID: lspLangID, text: tab.content)
         }
     }
 
@@ -1547,7 +1673,7 @@ public final class WorkspaceViewModel {
 
             tabs.append(newTab)
             activateTab(newTab, line: destination.line, column: destination.column, scrollTop: scrollTop)
-            notifyJDTLSOpened(tab: newTab)
+            notifyLanguageServerOpened(tab: newTab)
         } catch {
             showBanner("Failed to load dependency class: \(error.localizedDescription)")
         }
@@ -1573,7 +1699,7 @@ public final class WorkspaceViewModel {
             )
         }
 
-        guard let jdtlsService else {
+        guard let jdtlsService = activeSession?.jdtlsService else {
             throw LSPClientError.notStarted
         }
 
@@ -1708,15 +1834,31 @@ public final class WorkspaceViewModel {
     }
 
     private func relativePath(of fileURL: URL) -> String {
-        guard let rootPath = project?.rootURL.standardizedFileURL.path else {
+        guard let rootPath = project?.rootURL.standardizedFileURL.resolvingSymlinksInPath().path else {
             return fileURL.path
         }
-        let filePath = fileURL.standardizedFileURL.path
+        let filePath = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         if filePath.hasPrefix(prefix) {
             return String(filePath.dropFirst(prefix.count))
         }
         return fileURL.lastPathComponent
+    }
+
+    private func displaySubtitle(of fileURL: URL, origin: DocumentSourceOrigin) -> String {
+        if case .externalDependency(_, let libraryLabel) = origin {
+            let path = fileURL.standardizedFileURL.resolvingSymlinksInPath().path
+            for marker in ["/node_modules/", "/pkg/mod/", "/site-packages/", "/dist-packages/", "/.venv/", "/venv/", "/vendor/"] {
+                if let range = path.range(of: marker, options: .backwards) {
+                    return String(path[range.lowerBound...].dropFirst())
+                }
+            }
+            if !libraryLabel.isEmpty && libraryLabel != fileURL.lastPathComponent {
+                return "\(libraryLabel)/\(fileURL.lastPathComponent)"
+            }
+            return fileURL.path
+        }
+        return relativePath(of: fileURL)
     }
 
     private func showBanner(_ message: String) {
