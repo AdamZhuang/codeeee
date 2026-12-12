@@ -232,6 +232,7 @@ private struct ProjectSwitcherPopoverView: View {
 
     @State private var filterText = ""
     @State private var hoveredID: String?
+    @State private var isOpenProjectHovered = false
 
     private var filteredSessions: [ProjectWorkspaceSession] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -305,9 +306,20 @@ private struct ProjectSwitcherPopoverView: View {
                             .font(.system(size: 11.5, weight: .medium))
                         KeycapBadgeView("⌘O", palette: palette)
                     }
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(isOpenProjectHovered ? palette.primaryText : palette.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(isOpenProjectHovered ? palette.hoverFill : Color.clear)
+                    )
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    isOpenProjectHovered = hovering
+                }
+                .pointingHandCursor()
+                .animation(.easeOut(duration: 0.1), value: isOpenProjectHovered)
 
                 Spacer()
 
@@ -382,36 +394,28 @@ private struct ProjectSwitcherPopoverView: View {
                     .foregroundStyle(palette.accent)
             }
 
-            Button {
+            CompactHoverIconButton(
+                systemName: "xmark",
+                palette: palette,
+                helpText: "Close Project",
+                iconSize: 9.5,
+                frameSize: 18
+            ) {
                 viewModel.closeProjectSession(id: session.id)
                 if viewModel.sessions.isEmpty {
                     onClose()
                 }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
-                    .frame(width: 18, height: 18)
-                    .background(
-                        Circle()
-                            .fill(isHovered ? palette.windowBackground : Color.clear)
-                    )
             }
-            .buttonStyle(.plain)
             .opacity(isHovered || !isActive ? 1 : 0.6)
-            .help("Close Project")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(isActive ? palette.selectionFill : (isHovered ? palette.windowBackground : Color.clear))
-        )
-        .contentShape(Rectangle())
+        .interactiveRowContainer(palette: palette, isSelected: isActive, isHovered: isHovered, cornerRadius: 7)
         .onHover { hovering in
             let key = "open:\(session.id)"
             hoveredID = hovering ? key : (hoveredID == key ? nil : hoveredID)
         }
+        .pointingHandCursor()
         .onTapGesture {
             viewModel.switchToSession(id: session.id)
             onClose()
@@ -452,16 +456,15 @@ private struct ProjectSwitcherPopoverView: View {
             Spacer(minLength: 4)
 
             if isHovered {
-                Button {
+                CompactHoverIconButton(
+                    systemName: "xmark",
+                    palette: palette,
+                    helpText: "Remove from Recent Projects",
+                    iconSize: 9.5,
+                    frameSize: 18
+                ) {
                     viewModel.removeRecentProject(path: entry.rootPath)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 18, height: 18)
                 }
-                .buttonStyle(.plain)
-                .help("Remove from Recent Projects")
             } else {
                 Text(entry.relativeTimeText())
                     .font(.system(size: 10))
@@ -470,15 +473,12 @@ private struct ProjectSwitcherPopoverView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(isHovered ? palette.windowBackground : Color.clear)
-        )
-        .contentShape(Rectangle())
+        .interactiveRowContainer(palette: palette, isSelected: false, isHovered: isHovered, cornerRadius: 7)
         .onHover { hovering in
             let key = "recent:\(entry.rootPath)"
             hoveredID = hovering ? key : (hoveredID == key ? nil : hoveredID)
         }
+        .pointingHandCursor()
         .onTapGesture {
             viewModel.openRecentProject(entry)
             onClose()

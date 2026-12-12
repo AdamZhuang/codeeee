@@ -60,6 +60,7 @@ public extension ThemePalette {
     var secondaryText: Color { Color(hex: secondaryTextHex) }
     var accent: Color { Color(hex: accentHex) }
     var selectionFill: Color { Color(hex: selectionFillHex) }
+    var hoverFill: Color { Color(hex: hoverFillHex) }
     var keywordColor: Color { Color(hex: keywordHex) }
     var functionColor: Color { Color(hex: functionHex) }
     var stringColor: Color { Color(hex: stringHex) }

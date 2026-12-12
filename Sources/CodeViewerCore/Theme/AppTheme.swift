@@ -165,6 +165,7 @@ public struct ThemePalette: Equatable, Sendable {
     public let secondaryTextHex: String
     public let accentHex: String
     public let selectionFillHex: String
+    public let hoverFillHex: String
     public let lineHighlightHex: String
     public let editorSelectionHex: String
     public let lineNumberHex: String
@@ -256,6 +257,7 @@ public enum AppThemeRegistry {
                 secondaryTextHex: "#868A91",
                 accentHex: "#3574F0",
                 selectionFillHex: "#2E436E",
+                hoverFillHex: "#3C3F46",
                 lineHighlightHex: "#26282E",
                 editorSelectionHex: "#214283",
                 lineNumberHex: "#4E525A",
@@ -291,6 +293,7 @@ public enum AppThemeRegistry {
                 secondaryTextHex: "#848B98",
                 accentHex: "#528BFF",
                 selectionFillHex: "#383E4A",
+                hoverFillHex: "#353B45",
                 lineHighlightHex: "#2C313C",
                 editorSelectionHex: "#3E4451",
                 lineNumberHex: "#596274",
@@ -326,6 +329,7 @@ public enum AppThemeRegistry {
                 secondaryTextHex: "#8D96A0",
                 accentHex: "#58A6FF",
                 selectionFillHex: "#1F3A5F",
+                hoverFillHex: "#1F2630",
                 lineHighlightHex: "#161B22",
                 editorSelectionHex: "#264F78",
                 lineNumberHex: "#6E7681",
@@ -361,6 +365,7 @@ public enum AppThemeRegistry {
                 secondaryTextHex: "#6C707E",
                 accentHex: "#3574F0",
                 selectionFillHex: "#D4E2FF",
+                hoverFillHex: "#EAEFF7",
                 lineHighlightHex: "#F5F8FE",
                 editorSelectionHex: "#A6D2FF",
                 lineNumberHex: "#AEB3C2",
@@ -396,6 +401,7 @@ public enum AppThemeRegistry {
                 secondaryTextHex: "#656D76",
                 accentHex: "#0969DA",
                 selectionFillHex: "#DDF4FF",
+                hoverFillHex: "#EAEFF4",
                 lineHighlightHex: "#F6F8FA",
                 editorSelectionHex: "#B6E3FF",
                 lineNumberHex: "#8C959F",

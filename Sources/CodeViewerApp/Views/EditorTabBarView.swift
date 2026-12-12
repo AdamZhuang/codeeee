@@ -410,6 +410,7 @@ private struct TabSwitcherPopoverView: View {
                 .buttonStyle(.borderless)
                 .font(.system(size: 11))
                 .foregroundStyle(activeAvail.canCloseOthers ? palette.accent : palette.secondaryText.opacity(0.45))
+                .pointingHandCursor(activeAvail.canCloseOthers)
                 .disabled(!activeAvail.canCloseOthers)
 
                 Spacer()
@@ -421,6 +422,7 @@ private struct TabSwitcherPopoverView: View {
                     .buttonStyle(.borderless)
                     .font(.system(size: 11))
                     .foregroundStyle(activeAvail.canCloseUnpinned ? palette.primaryText : palette.secondaryText.opacity(0.45))
+                    .pointingHandCursor(activeAvail.canCloseUnpinned)
                     .disabled(!activeAvail.canCloseUnpinned)
                 }
 
@@ -431,6 +433,7 @@ private struct TabSwitcherPopoverView: View {
                 .buttonStyle(.borderless)
                 .font(.system(size: 11))
                 .foregroundStyle(viewModel.tabs.isEmpty ? palette.secondaryText.opacity(0.45) : .red.opacity(0.9))
+                .pointingHandCursor(!viewModel.tabs.isEmpty)
                 .disabled(viewModel.tabs.isEmpty)
             }
             .padding(.horizontal, 10)
@@ -453,12 +456,12 @@ private struct TabSwitcherPopoverView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(tab.title)
-                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 12, weight: (isActive || isHovered) ? .semibold : .medium))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                 Text(tab.subtitle)
                     .font(.system(size: 10))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle((isActive || isHovered) ? palette.primaryText.opacity(0.8) : palette.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.head)
             }
@@ -473,33 +476,30 @@ private struct TabSwitcherPopoverView: View {
                     .foregroundStyle(tab.isPinned ? palette.accent : palette.secondaryText.opacity(isHovered ? 0.9 : 0))
             }
             .buttonStyle(.plain)
+            .pointingHandCursor()
             .help(tab.isPinned ? "Unpin Tab" : "Pin Tab")
 
-            Button {
+            CompactHoverIconButton(
+                systemName: "xmark",
+                palette: palette,
+                helpText: "Close Tab",
+                iconSize: 9.5,
+                frameSize: 16
+            ) {
                 viewModel.closeTab(id: tab.uri)
                 if viewModel.tabs.isEmpty {
                     onClose()
                 }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
-                    .frame(width: 16, height: 16)
             }
-            .buttonStyle(.plain)
             .opacity(isHovered || isActive ? 1 : 0.45)
-            .help("Close Tab")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(isActive ? palette.selectionFill : (isHovered ? palette.windowBackground : Color.clear))
-        )
-        .contentShape(Rectangle())
+        .interactiveRowContainer(palette: palette, isSelected: isActive, isHovered: isHovered, cornerRadius: 6)
         .onHover { hovering in
             hoveredURI = hovering ? tab.uri : (hoveredURI == tab.uri ? nil : hoveredURI)
         }
+        .pointingHandCursor()
         .onTapGesture {
             viewModel.selectTab(tab)
             onClose()

@@ -129,12 +129,15 @@ public struct SymbolPopupView: View {
                         ScrollView {
                             LazyVStack(spacing: 1) {
                                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                    rowView(item: item, isSelected: index == state.selectedIndex)
-                                        .id(index)
-                                        .onTapGesture {
-                                            state.selectedIndex = index
-                                            onSelect(item)
-                                        }
+                                    SymbolPopupRowView(
+                                        item: item,
+                                        isSelected: index == state.selectedIndex,
+                                        palette: palette
+                                    ) {
+                                        state.selectedIndex = index
+                                        onSelect(item)
+                                    }
+                                    .id(index)
                                 }
                             }
                             .padding(.vertical, 4)
@@ -185,99 +188,26 @@ public struct SymbolPopupView: View {
             Spacer()
 
             if state.shouldShowCallsFilter {
-                Picker("", selection: $state.filterMode) {
-                    Text("All (\(state.allItems.count))").tag(UsageFilterMode.all)
-                    Text("Calls (\(state.callCount))").tag(UsageFilterMode.callsOnly)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.mini)
-                .frame(width: 150)
-                .onChange(of: state.filterMode) { _, _ in
+                UsageFilterSegmentedControl(
+                    filterMode: $state.filterMode,
+                    allCount: state.allItems.count,
+                    callCount: state.callCount,
+                    palette: palette
+                ) {
                     state.selectedIndex = 0
                 }
             }
 
-            Button {
-                onDismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
-            }
-            .buttonStyle(.plain)
-            .help("Close (Esc)")
+            CompactHoverIconButton(
+                systemName: "xmark",
+                palette: palette,
+                helpText: "Close (Esc)",
+                action: onDismiss
+            )
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(palette.chromeBackground)
-    }
-
-    private func rowView(item: NavigationCandidateItem, isSelected: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: item.isDependency ? "shippingbox" : "doc.text")
-                .font(.system(size: 11))
-                .foregroundStyle(item.isDependency ? .orange : palette.secondaryText)
-                .frame(width: 14)
-
-            Text(item.fileName)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.primaryText)
-                .lineLimit(1)
-
-            Text(":\(item.lineNumber)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(palette.secondaryText)
-                .frame(minWidth: 34, alignment: .leading)
-
-            if item.isDependency {
-                Text(item.dependencyLabel ?? "External")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.orange.opacity(0.14), in: Capsule())
-                    .lineLimit(1)
-            }
-
-            if let hint = item.subtitleHint, !hint.isEmpty {
-                Text(hint)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(palette.windowBackground, in: Capsule())
-                    .lineLimit(1)
-            }
-
-            if let kind = item.usageKind, kind != .usage {
-                Text(kind.badgeTitle)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(kind == .methodCall ? palette.accent : .orange)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(
-                        (kind == .methodCall ? palette.accent : Color.orange).opacity(0.16),
-                        in: Capsule()
-                    )
-            }
-
-            Text(item.codeSnippet)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(palette.primaryText.opacity(0.9))
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(isSelected ? palette.selectionFill : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .help(item.displayPath)
     }
 
     private var footerBar: some View {
@@ -312,5 +242,142 @@ public struct SymbolPopupView: View {
         }
 
         return CGPoint(x: clampedX, y: clampedY)
+    }
+}
+
+private struct UsageFilterSegmentedControl: View {
+    @Binding var filterMode: UsageFilterMode
+    let allCount: Int
+    let callCount: Int
+    let palette: ThemePalette
+    let onChanged: () -> Void
+
+    @State private var hoveredMode: UsageFilterMode?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            filterButton(title: "All (\(allCount))", mode: .all)
+            filterButton(title: "Calls (\(callCount))", mode: .callsOnly)
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(palette.windowBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(palette.border, lineWidth: 1)
+        )
+    }
+
+    private func filterButton(title: String, mode: UsageFilterMode) -> some View {
+        let isActive = filterMode == mode
+        let isHovered = hoveredMode == mode
+        return Button {
+            filterMode = mode
+            onChanged()
+        } label: {
+            Text(title)
+                .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(
+                    isActive || isHovered ? palette.primaryText : palette.secondaryText
+                )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(
+                            isActive
+                                ? palette.selectionFill
+                                : (isHovered ? palette.hoverFill : Color.clear)
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredMode = hovering ? mode : (hoveredMode == mode ? nil : hoveredMode)
+        }
+        .pointingHandCursor()
+        .animation(.easeOut(duration: 0.1), value: hoveredMode)
+    }
+}
+
+private struct SymbolPopupRowView: View {
+    let item: NavigationCandidateItem
+    let isSelected: Bool
+    let palette: ThemePalette
+    let onTap: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let isEmphasized = isSelected || isHovered
+        HStack(spacing: 8) {
+            Image(systemName: item.isDependency ? "shippingbox" : "doc.text")
+                .font(.system(size: 11))
+                .foregroundStyle(item.isDependency ? .orange : (isEmphasized ? palette.primaryText : palette.secondaryText))
+                .frame(width: 14)
+
+            Text(item.fileName)
+                .font(.system(size: 12, weight: isEmphasized ? .semibold : .medium))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(1)
+
+            Text(":\(item.lineNumber)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(isEmphasized ? palette.primaryText.opacity(0.85) : palette.secondaryText)
+                .frame(minWidth: 34, alignment: .leading)
+
+            if item.isDependency {
+                Text(item.dependencyLabel ?? "External")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+                    .lineLimit(1)
+            }
+
+            if let hint = item.subtitleHint, !hint.isEmpty {
+                Text(hint)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isEmphasized ? palette.primaryText.opacity(0.85) : palette.secondaryText)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(palette.windowBackground, in: Capsule())
+                    .lineLimit(1)
+            }
+
+            if let kind = item.usageKind, kind != .usage {
+                Text(kind.badgeTitle)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(kind == .methodCall ? palette.accent : .orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        (kind == .methodCall ? palette.accent : Color.orange).opacity(0.16),
+                        in: Capsule()
+                    )
+            }
+
+            Text(item.codeSnippet)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(isEmphasized ? palette.primaryText : palette.primaryText.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .interactiveRowContainer(palette: palette, isSelected: isSelected, isHovered: isHovered, cornerRadius: 5)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .pointingHandCursor()
+        .onTapGesture {
+            onTap()
+        }
+        .help(item.displayPath)
     }
 }
