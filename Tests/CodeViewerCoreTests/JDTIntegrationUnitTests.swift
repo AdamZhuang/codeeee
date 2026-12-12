@@ -16,15 +16,15 @@ final class JDTIntegrationUnitTests: XCTestCase {
     }
 
     func testParsesMavenJarAndJDKJDTURIs() throws {
-        let mavenURI = "jdt://contents/guava-33.0.0-jre.jar/com.google.common.collect/ImmutableList.class?=demo/%5C/Users%5C/adam%5C/.m2%5C/repository%5C/com%5C/google%5C/guava%5C/33.0.0-jre%5C/guava-33.0.0-jre.jar=/maven.pomderived=/true=/"
+        let mavenURI = "jdt://contents/guava-33.0.0-jre.jar/com.google.common.collect/ImmutableList.class?=demo/%5C/Users%5C/dev%5C/.m2%5C/repository%5C/com%5C/google%5C/guava%5C/33.0.0-jre%5C/guava-33.0.0-jre.jar=/maven.pomderived=/true=/"
         let parsedMaven = try XCTUnwrap(JDTURIParser.parse(mavenURI))
         XCTAssertEqual(parsedMaven.archiveName, "guava-33.0.0-jre.jar")
         XCTAssertEqual(parsedMaven.packageName, "com.google.common.collect")
         XCTAssertEqual(parsedMaven.className, "ImmutableList.class")
         XCTAssertEqual(parsedMaven.simpleTypeName, "ImmutableList")
         XCTAssertEqual(parsedMaven.sourceEntryCandidates, ["com/google/common/collect/ImmutableList.java"])
-        XCTAssertEqual(parsedMaven.archivePathHint, "/Users/adam/.m2/repository/com/google/guava/33.0.0-jre/guava-33.0.0-jre.jar")
-        XCTAssertEqual(parsedMaven.dependencyKey, "/Users/adam/.m2/repository/com/google/guava/33.0.0-jre/guava-33.0.0-jre.jar")
+        XCTAssertEqual(parsedMaven.archivePathHint, "/Users/dev/.m2/repository/com/google/guava/33.0.0-jre/guava-33.0.0-jre.jar")
+        XCTAssertEqual(parsedMaven.dependencyKey, "/Users/dev/.m2/repository/com/google/guava/33.0.0-jre/guava-33.0.0-jre.jar")
 
         let innerURI = "jdt://contents/java.base/java.util/Map$Entry.class"
         let parsedInner = try XCTUnwrap(JDTURIParser.parse(innerURI))
