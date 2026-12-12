@@ -214,4 +214,123 @@ final class MultiLanguageSupportTests: XCTestCase {
             XCTAssertTrue(pyConfig.arguments.contains("--stdio"))
         }
     }
+
+    func testSymbolUsageTargetKindAndCallsFilterVisibility() {
+        // Class / interface / struct / type / non-function const -> hide Calls filter
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "export class Readable extends EventEmitter {", symbolName: "Readable"),
+            .typeOrNonCallable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "public interface Payment {", symbolName: "Payment"),
+            .typeOrNonCallable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "type Greeter interface {", symbolName: "Greeter"),
+            .typeOrNonCallable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "const MAX_RETRIES = 3;", symbolName: "MAX_RETRIES"),
+            .typeOrNonCallable
+        )
+
+        // Methods, functions, arrow functions, constructors -> show Calls filter
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "export function greet(name: string): string {", symbolName: "greet"),
+            .callable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "export const arrowHelper = (x: number) => {", symbolName: "arrowHelper"),
+            .callable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "def helper(x: int) -> int:", symbolName: "helper"),
+            .callable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "func (Friendly) SayHi(name string) string {", symbolName: "SayHi"),
+            .callable
+        )
+        XCTAssertEqual(
+            ReferenceUsageClassifier.inferTargetKind(declarationLine: "    constructor(opts) {", symbolName: "constructor"),
+            .callable
+        )
+
+        let usageOnlyItem = NavigationCandidateItem(
+            location: LSPLocation(uri: "file:///a.ts", range: LSPRange(start: LSPPosition(line: 1, character: 0), end: LSPPosition(line: 1, character: 8))),
+            fileName: "a.ts",
+            displayPath: "a.ts",
+            codeSnippet: "class Foo extends Readable {}",
+            usageKind: .usage
+        )
+        let callItem = NavigationCandidateItem(
+            location: LSPLocation(uri: "file:///b.ts", range: LSPRange(start: LSPPosition(line: 2, character: 0), end: LSPPosition(line: 2, character: 5))),
+            fileName: "b.ts",
+            displayPath: "b.ts",
+            codeSnippet: "greet('hi');",
+            usageKind: .methodCall
+        )
+
+        XCTAssertFalse(ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: .typeOrNonCallable, items: [usageOnlyItem]))
+        XCTAssertFalse(ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: .typeOrNonCallable, items: [callItem]))
+        XCTAssertTrue(ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: .callable, items: [usageOnlyItem]))
+        XCTAssertTrue(ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: .callable, items: [callItem]))
+        XCTAssertFalse(ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: .unknown, items: [usageOnlyItem]))
+        XCTAssertTrue(ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: .unknown, items: [usageOnlyItem, callItem]))
+    }
+
+    func testCandidatePrioritizationPlacesWorkspaceBeforeDependenciesAndCallsFirst() {
+        func makeItem(file: String, isDep: Bool, kind: UsageKind?) -> NavigationCandidateItem {
+            NavigationCandidateItem(
+                location: LSPLocation(uri: "file:///\(file)", range: LSPRange(start: LSPPosition(line: 0, character: 0), end: LSPPosition(line: 0, character: 3))),
+                fileName: file,
+                displayPath: file,
+                codeSnippet: "x",
+                usageKind: kind,
+                isDependency: isDep,
+                dependencyLabel: isDep ? "Node Dependency" : nil
+            )
+        }
+
+        let input = [
+            makeItem(file: "dep_call.ts", isDep: true, kind: .methodCall),
+            makeItem(file: "ws_import.ts", isDep: false, kind: .importOrPackage),
+            makeItem(file: "dep_usage.ts", isDep: true, kind: .usage),
+            makeItem(file: "ws_call_1.ts", isDep: false, kind: .methodCall),
+            makeItem(file: "ws_usage.ts", isDep: false, kind: .usage),
+            makeItem(file: "ws_call_2.ts", isDep: false, kind: .methodCall)
+        ]
+
+        let sortedCallsFirst = ReferenceUsageClassifier.prioritizeCandidates(input, preferCallsFirst: true)
+        XCTAssertEqual(
+            sortedCallsFirst.map(\.fileName),
+            ["ws_call_1.ts", "ws_call_2.ts", "ws_usage.ts", "ws_import.ts", "dep_call.ts", "dep_usage.ts"]
+        )
+
+        let sortedWorkspaceFirstOnly = ReferenceUsageClassifier.prioritizeCandidates(input, preferCallsFirst: false)
+        XCTAssertEqual(
+            sortedWorkspaceFirstOnly.map(\.fileName),
+            ["ws_import.ts", "ws_call_1.ts", "ws_usage.ts", "ws_call_2.ts", "dep_call.ts", "dep_usage.ts"]
+        )
+    }
+
+    func testMonacoIndexHtmlDisablesBuiltInSemanticPeekAndProviders() throws {
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFileURL
+            .deletingLastPathComponent() // CodeViewerCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // repo root
+        let indexHTMLURL = repoRoot.appendingPathComponent("Sources/CodeViewerApp/Resources/Monaco/index.html")
+        let html = try String(contentsOf: indexHTMLURL, encoding: .utf8)
+
+        XCTAssertTrue(html.contains("typescriptDefaults.setModeConfiguration(disabledModeConfig)"))
+        XCTAssertTrue(html.contains("javascriptDefaults.setModeConfiguration(disabledModeConfig)"))
+        XCTAssertTrue(html.contains("definitions: false"))
+        XCTAssertTrue(html.contains("references: false"))
+        XCTAssertTrue(html.contains("noSemanticValidation: true"))
+        XCTAssertTrue(html.contains("definitionLinkOpensInPeek: false"))
+        XCTAssertTrue(html.contains("multipleReferences: \"goto\""))
+        XCTAssertTrue(html.contains("mouseDownMeta || mouseDownAlt"))
+        XCTAssertTrue(html.contains("monaco.KeyCode.F12"))
+    }
 }

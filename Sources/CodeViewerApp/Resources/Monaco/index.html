@@ -472,8 +472,48 @@
         }
       }
 
+      function disableBuiltInSemanticProviders() {
+        try {
+          const tsLang = monaco.languages && monaco.languages.typescript;
+          if (!tsLang) return;
+          const disabledModeConfig = {
+            completionItems: false,
+            hovers: false,
+            documentSymbols: false,
+            definitions: false,
+            references: false,
+            documentHighlights: false,
+            rename: false,
+            diagnostics: false,
+            documentRangeFormattingEdits: false,
+            signatureHelp: false,
+            onTypeFormattingEdits: false,
+            codeActions: false,
+            inlayHints: false
+          };
+          const disabledDiagnostics = {
+            noSemanticValidation: true,
+            noSyntaxValidation: true,
+            noSuggestionDiagnostics: true
+          };
+          if (tsLang.typescriptDefaults) {
+            tsLang.typescriptDefaults.setDiagnosticsOptions(disabledDiagnostics);
+            tsLang.typescriptDefaults.setModeConfiguration(disabledModeConfig);
+            tsLang.typescriptDefaults.setEagerModelSync(false);
+          }
+          if (tsLang.javascriptDefaults) {
+            tsLang.javascriptDefaults.setDiagnosticsOptions(disabledDiagnostics);
+            tsLang.javascriptDefaults.setModeConfiguration(disabledModeConfig);
+            tsLang.javascriptDefaults.setEagerModelSync(false);
+          }
+        } catch (err) {
+          console.warn("Disabling built-in TS/JS providers skipped:", err);
+        }
+      }
+
       require(["vs/editor/editor.main", "vs/java-CI4ZMsH9"], function (_, javaMod) {
         enhanceJavaMonarch(javaMod);
+        disableBuiltInSemanticProviders();
         const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
 
         editor = monaco.editor.create(containerEl, {
@@ -493,6 +533,20 @@
           lineHeight: 20,
           tabSize: 4,
           fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Monaco, Consolas, monospace",
+          links: false,
+          hover: { enabled: false },
+          occurrencesHighlight: "off",
+          quickSuggestions: false,
+          parameterHints: { enabled: false },
+          definitionLinkOpensInPeek: false,
+          gotoLocation: {
+            multiple: "goto",
+            multipleDefinitions: "goto",
+            multipleTypeDefinitions: "goto",
+            multipleDeclarations: "goto",
+            multipleImplementations: "goto",
+            multipleReferences: "goto"
+          },
           find: {
             addExtraSpaceOnTop: false,
             autoFindInSelection: "never",
@@ -547,6 +601,21 @@
           };
           mouseDownMeta = !!e.event.metaKey;
           mouseDownAlt = !!e.event.altKey;
+          if (mouseDownMeta || mouseDownAlt) {
+            e.event.preventDefault();
+            e.event.stopPropagation();
+            if (e.event.browserEvent) {
+              e.event.browserEvent.preventDefault();
+              e.event.browserEvent.stopPropagation();
+            }
+          }
+        });
+
+        editor.onKeyDown(function (e) {
+          if (e.keyCode === monaco.KeyCode.F12) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
         });
 
         editor.onMouseUp(function (e) {
@@ -564,6 +633,12 @@
           const coords = getAnchorCoordinates(pos);
 
           if (effectiveMeta || effectiveAlt) {
+            e.event.preventDefault();
+            e.event.stopPropagation();
+            if (e.event.browserEvent) {
+              e.event.browserEvent.preventDefault();
+              e.event.browserEvent.stopPropagation();
+            }
             pulseTokenAt(pos);
           }
 

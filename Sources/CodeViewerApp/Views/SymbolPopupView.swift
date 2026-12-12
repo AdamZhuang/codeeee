@@ -38,6 +38,7 @@ public struct SymbolPopupState: Equatable, Sendable {
     public let kind: SymbolPopupKind
     public let symbolTitle: String
     public let allItems: [NavigationCandidateItem]
+    public let targetKind: SymbolUsageTargetKind
     public var filterMode: UsageFilterMode
     public var selectedIndex: Int
     public let anchorRect: EditorAnchorRect?
@@ -46,6 +47,7 @@ public struct SymbolPopupState: Equatable, Sendable {
         kind: SymbolPopupKind,
         symbolTitle: String,
         allItems: [NavigationCandidateItem],
+        targetKind: SymbolUsageTargetKind = .unknown,
         filterMode: UsageFilterMode = .all,
         selectedIndex: Int = 0,
         anchorRect: EditorAnchorRect?
@@ -53,13 +55,18 @@ public struct SymbolPopupState: Equatable, Sendable {
         self.kind = kind
         self.symbolTitle = symbolTitle
         self.allItems = allItems
+        self.targetKind = targetKind
         self.filterMode = filterMode
         self.selectedIndex = selectedIndex
         self.anchorRect = anchorRect
     }
 
+    public var shouldShowCallsFilter: Bool {
+        kind == .usages && ReferenceUsageClassifier.shouldShowCallsFilter(targetKind: targetKind, items: allItems)
+    }
+
     public var visibleItems: [NavigationCandidateItem] {
-        guard kind == .usages else { return allItems }
+        guard shouldShowCallsFilter else { return allItems }
         return ReferenceUsageClassifier.filter(allItems, mode: filterMode)
     }
 
@@ -177,7 +184,7 @@ public struct SymbolPopupView: View {
 
             Spacer()
 
-            if state.kind == .usages {
+            if state.shouldShowCallsFilter {
                 Picker("", selection: $state.filterMode) {
                     Text("All (\(state.allItems.count))").tag(UsageFilterMode.all)
                     Text("Calls (\(state.callCount))").tag(UsageFilterMode.callsOnly)
@@ -222,6 +229,16 @@ public struct SymbolPopupView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(palette.secondaryText)
                 .frame(minWidth: 34, alignment: .leading)
+
+            if item.isDependency {
+                Text(item.dependencyLabel ?? "External")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+                    .lineLimit(1)
+            }
 
             if let hint = item.subtitleHint, !hint.isEmpty {
                 Text(hint)

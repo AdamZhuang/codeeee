@@ -1330,9 +1330,17 @@ public final class WorkspaceViewModel {
                 return
             }
 
+            let declLine = lineText(uri: uri, oneBasedLine: line)
+            let targetKind = ReferenceUsageClassifier.inferTargetKind(
+                declarationLine: declLine,
+                symbolName: symbolTitle
+            )
+            let preferCallsFirst = (targetKind == .callable)
+
             let items = await buildCandidateItems(
                 from: locations,
                 classifyUsages: true,
+                preferCallsFirst: preferCallsFirst,
                 subtitleHints: Array(repeating: nil, count: locations.count),
                 service: service
             )
@@ -1342,6 +1350,7 @@ public final class WorkspaceViewModel {
                 kind: .usages,
                 symbolTitle: symbolTitle,
                 allItems: items,
+                targetKind: targetKind,
                 filterMode: .all,
                 selectedIndex: 0,
                 anchorRect: lastCursorAnchor
@@ -1380,9 +1389,24 @@ public final class WorkspaceViewModel {
         }
     }
 
+    private func lineText(uri: String, oneBasedLine line: Int) -> String? {
+        guard line >= 1 else { return nil }
+        if let tab = tabs.first(where: { $0.uri == uri }) {
+            let lines = tab.content.components(separatedBy: .newlines)
+            return line <= lines.count ? lines[line - 1] : nil
+        }
+        if let fileURL = URL(string: uri), fileURL.isFileURL,
+           let text = try? DocumentFileReader.readText(at: fileURL) {
+            let lines = text.components(separatedBy: .newlines)
+            return line <= lines.count ? lines[line - 1] : nil
+        }
+        return nil
+    }
+
     private func buildCandidateItems(
         from locations: [LSPLocation],
         classifyUsages: Bool,
+        preferCallsFirst: Bool = false,
         subtitleHints: [String?],
         service: any LanguageServerProtocol
     ) async -> [NavigationCandidateItem] {
@@ -1431,19 +1455,23 @@ public final class WorkspaceViewModel {
             let fileName: String
             let displayPath: String
             let isDep: Bool
+            let depLabel: String?
             if let parsed = JDTURIParser.parse(uri) {
                 fileName = parsed.className
                 displayPath = parsed.virtualDisplayPath
                 isDep = true
+                depLabel = parsed.archiveName
             } else if let url = URL(string: uri), url.isFileURL {
                 let origin = DocumentSourceOrigin.classifyFileURL(url, projectRootURL: project?.rootURL)
                 fileName = url.lastPathComponent
                 displayPath = displaySubtitle(of: url, origin: origin)
                 isDep = origin.isDependency
+                depLabel = origin.badgeLabel
             } else {
                 fileName = uri
                 displayPath = uri
                 isDep = false
+                depLabel = nil
             }
 
             let hint = index < subtitleHints.count ? subtitleHints[index] : nil
@@ -1455,12 +1483,13 @@ public final class WorkspaceViewModel {
                     codeSnippet: rawLine,
                     usageKind: usageKind,
                     isDependency: isDep,
+                    dependencyLabel: depLabel,
                     subtitleHint: hint
                 )
             )
         }
 
-        return items
+        return ReferenceUsageClassifier.prioritizeCandidates(items, preferCallsFirst: preferCallsFirst)
     }
 
     private func wordAt(uri: String, line: Int, column: Int) -> String? {

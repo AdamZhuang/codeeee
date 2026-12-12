@@ -25,6 +25,12 @@ public enum UsageFilterMode: String, CaseIterable, Sendable {
     case callsOnly = "Calls Only"
 }
 
+public enum SymbolUsageTargetKind: Equatable, Sendable {
+    case callable
+    case typeOrNonCallable
+    case unknown
+}
+
 public struct NavigationCandidateItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let location: LSPLocation
@@ -35,6 +41,7 @@ public struct NavigationCandidateItem: Identifiable, Equatable, Sendable {
     public let codeSnippet: String
     public let usageKind: UsageKind?
     public let isDependency: Bool
+    public let dependencyLabel: String?
     public let subtitleHint: String?
 
     public init(
@@ -44,6 +51,7 @@ public struct NavigationCandidateItem: Identifiable, Equatable, Sendable {
         codeSnippet: String,
         usageKind: UsageKind? = nil,
         isDependency: Bool = false,
+        dependencyLabel: String? = nil,
         subtitleHint: String? = nil
     ) {
         let line = location.range.start.oneBasedLine
@@ -57,6 +65,7 @@ public struct NavigationCandidateItem: Identifiable, Equatable, Sendable {
         self.codeSnippet = ReferenceUsageClassifier.truncateSnippet(codeSnippet)
         self.usageKind = usageKind
         self.isDependency = isDependency
+        self.dependencyLabel = dependencyLabel
         self.subtitleHint = subtitleHint
     }
 }
@@ -98,6 +107,100 @@ public enum ReferenceUsageClassifier {
         }
 
         return .usage
+    }
+
+    public static func inferTargetKind(
+        declarationLine: String?,
+        symbolName: String
+    ) -> SymbolUsageTargetKind {
+        guard let declarationLine else { return .unknown }
+        let trimmed = declarationLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .unknown }
+
+        let escapedSymbol = NSRegularExpression.escapedPattern(for: symbolName)
+
+        // Type / interface / enum / struct / type-alias declarations have no "calls" filter.
+        if !symbolName.isEmpty {
+            let typeDeclPattern = "\\b(?:class|interface|enum|struct|type|protocol|trait|record|namespace|module)\\s+\(escapedSymbol)\\b"
+            if trimmed.range(of: typeDeclPattern, options: .regularExpression) != nil {
+                return .typeOrNonCallable
+            }
+        } else if trimmed.range(of: "^(?:export\\s+(?:default\\s+)?)?(?:abstract\\s+)?(?:class|interface|enum|struct|type)\\b", options: .regularExpression) != nil {
+            return .typeOrNonCallable
+        }
+
+        // Arrow functions / function expressions assigned to const/let/var
+        if !symbolName.isEmpty {
+            let arrowOrFnExprPattern = "\\b\(escapedSymbol)\\s*(?::[^=]+)?=\\s*(?:async\\s+)?(?:function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][\\w$]*\\s*=>)"
+            if trimmed.range(of: arrowOrFnExprPattern, options: .regularExpression) != nil {
+                return .callable
+            }
+            let callSignaturePattern = "\\b\(escapedSymbol)\\s*(?:<[^>]+>)?\\s*\\("
+            if trimmed.range(of: callSignaturePattern, options: .regularExpression) != nil {
+                return .callable
+            }
+        }
+
+        // Explicit function/method keywords when symbol name is generic or omitted
+        if trimmed.range(of: "\\b(?:def|func|function|constructor)\\b", options: .regularExpression) != nil {
+            return .callable
+        }
+
+        // Non-callable variable/field declaration (e.g. `const FOO = 123;` or `private String name;`)
+        if !symbolName.isEmpty {
+            let varPattern = "\\b(?:const|let|var)\\s+\(escapedSymbol)\\b"
+            if trimmed.range(of: varPattern, options: .regularExpression) != nil {
+                return .typeOrNonCallable
+            }
+        }
+
+        return .unknown
+    }
+
+    public static func shouldShowCallsFilter(
+        targetKind: SymbolUsageTargetKind,
+        items: [NavigationCandidateItem]
+    ) -> Bool {
+        switch targetKind {
+        case .callable:
+            return true
+        case .typeOrNonCallable:
+            return false
+        case .unknown:
+            return items.contains(where: { $0.usageKind == .methodCall })
+        }
+    }
+
+    public static func prioritizeCandidates(
+        _ items: [NavigationCandidateItem],
+        preferCallsFirst: Bool = false
+    ) -> [NavigationCandidateItem] {
+        items
+            .enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.isDependency != rhs.element.isDependency {
+                    return !lhs.element.isDependency
+                }
+                if preferCallsFirst {
+                    let lhsRank = usageSortRank(lhs.element.usageKind)
+                    let rhsRank = usageSortRank(rhs.element.usageKind)
+                    if lhsRank != rhsRank {
+                        return lhsRank < rhsRank
+                    }
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    private static func usageSortRank(_ kind: UsageKind?) -> Int {
+        switch kind {
+        case .methodCall: return 0
+        case .methodReference: return 1
+        case .usage: return 2
+        case .importOrPackage: return 3
+        case nil: return 4
+        }
     }
 
     public static func truncateSnippet(_ rawLine: String, maxLength: Int = 140) -> String {
