@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Downloads Eclipse JDT Language Server into the local cache directory
-# (~/Library/Caches/CodeViewer/jdtls-runtime by default, or .local-runtime/jdtls with --local).
+# (~/Library/Caches/Codeeee/jdtls-runtime by default, or .local-runtime/jdtls with --local).
 # Uses the fast Homebrew bottle mirror by default; pass --eclipse for upstream eclipse.org.
 # Large JDT LS JARs are never committed to git.
 
@@ -13,8 +13,8 @@ JDK25_BOTTLE_URL="https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/openjdk@
 ECLIPSE_ARCHIVE="jdt-language-server-${DEFAULT_VERSION}-202612071418.tar.gz"
 ECLIPSE_URL="https://download.eclipse.org/jdtls/milestones/${DEFAULT_VERSION}/${ECLIPSE_ARCHIVE}"
 
-TARGET_DIR="$HOME/Library/Caches/CodeViewer/jdtls-runtime"
-JDK_TARGET_DIR="$HOME/Library/Caches/CodeViewer/jdk-runtime"
+TARGET_DIR="$HOME/Library/Caches/Codeeee/jdtls-runtime"
+JDK_TARGET_DIR="$HOME/Library/Caches/Codeeee/jdk-runtime"
 MODE="bottle"
 WITH_JDK="false"
 CUSTOM_URL=""

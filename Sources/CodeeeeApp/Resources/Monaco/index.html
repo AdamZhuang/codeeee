@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <base href="codeeee://monaco/" />
+  <title>Codeeee Monaco</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    #editor-container {
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #editor-container.cv-cmd-hover .view-lines,
+    #editor-container.cv-cmd-hover .view-line,
+    #editor-container.cv-cmd-hover .view-line span {
+      cursor: pointer !important;
+    }
+
+    .cv-cmd-hover-token {
+      text-decoration: underline;
+      text-decoration-thickness: 1.5px;
+      text-underline-offset: 2px;
+      background-color: rgba(75, 139, 245, 0.16);
+      border-radius: 2px;
+      transition: background-color 140ms ease, text-decoration-color 140ms ease;
+    }
+
+    .monaco-editor.vs-dark .cv-cmd-hover-token {
+      background-color: rgba(88, 166, 255, 0.20);
+    }
+
+    @keyframes cv-click-pulse {
+      0% {
+        background-color: rgba(88, 166, 255, 0.42);
+      }
+      100% {
+        background-color: rgba(88, 166, 255, 0.0);
+      }
+    }
+
+    .cv-cmd-click-pulse {
+      border-radius: 3px;
+      animation: cv-click-pulse 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes cv-landing-flash {
+      0% {
+        background-color: rgba(245, 158, 11, 0.28);
+        border-left-color: rgba(245, 158, 11, 0.95);
+      }
+      35% {
+        background-color: rgba(245, 158, 11, 0.20);
+        border-left-color: rgba(245, 158, 11, 0.75);
+      }
+      100% {
+        background-color: rgba(245, 158, 11, 0.0);
+        border-left-color: rgba(245, 158, 11, 0.0);
+      }
+    }
+
+    .cv-highlighted-line {
+      border-left: 3px solid rgba(245, 158, 11, 0.85);
+      animation: cv-landing-flash 1.4s ease-out forwards;
+    }
+
+    .monaco-editor.vs-dark .cv-highlighted-line {
+      border-left: 3px solid rgba(251, 191, 36, 0.85);
+    }
+  </style>
+</head>
+<body>
+  <div id="editor-container"></div>
+
+  <script src="vs/loader.js"></script>
+  <script>
+    (function () {
+      const postToSwift = (type, payload) => {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.codeeee) {
+            window.webkit.messageHandlers.codeeee.postMessage({ type, payload });
+          }
+        } catch (err) {
+          console.error("Failed to post message to Swift:", err);
+        }
+      };
+
+      window.addEventListener("error", function (event) {
+        postToSwift("error", { message: event.message || "Unknown JS error" });
+      });
+
+      require.config({
+        paths: {
+          vs: "codeeee://monaco/vs"
+        }
+      });
+
+      const containerEl = document.getElementById("editor-container");
+      let editor = null;
+      let currentUri = "";
+      let highlightCollection = null;
+      let hoverCollection = null;
+      let pulseCollection = null;
+      let highlightTimer = null;
+      let pulseTimer = null;
+      let suppressPositionEvents = false;
+      let scrollRafId = null;
+
+      let isMetaDown = false;
+      let lastPointerPosition = null;
+      let lastHoverKey = null;
+      const definedThemes = new Set();
+
+      function getAnchorCoordinates(position) {
+        if (!editor || !position) {
+          return { pixelX: 0, pixelY: 0, lineHeight: 18 };
+        }
+        const visiblePos = editor.getScrolledVisiblePosition(position);
+        const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight) || 18;
+        if (!visiblePos) {
+          return { pixelX: 0, pixelY: 0, lineHeight };
+        }
+        return {
+          pixelX: visiblePos.left,
+          pixelY: visiblePos.top,
+          lineHeight: visiblePos.height || lineHeight
+        };
+      }
+
+      function getWordInfo(position) {
+        if (!editor || !position) return null;
+        const model = editor.getModel();
+        if (!model) return null;
+        return model.getWordAtPosition(position);
+      }
+
+      function getWordAt(position) {
+        const info = getWordInfo(position);
+        return info ? info.word : null;
+      }
+
+      function clearHighlight() {
+        if (highlightTimer) {
+          clearTimeout(highlightTimer);
+          highlightTimer = null;
+        }
+        if (highlightCollection) {
+          highlightCollection.clear();
+        }
+      }
+
+      function applyLineHighlight(line, column, endLine, endColumn) {
+        if (!editor || !highlightCollection) return;
+        clearHighlight();
+        const range = new monaco.Range(
+          line,
+          1,
+          endLine || line,
+          endColumn || 1
+        );
+        highlightCollection.set([
+          {
+            range,
+            options: {
+              isWholeLine: true,
+              className: "cv-highlighted-line"
+            }
+          }
+        ]);
+        highlightTimer = setTimeout(() => {
+          if (highlightCollection) {
+            highlightCollection.clear();
+          }
+        }, 1450);
+      }
+
+      function pulseTokenAt(position) {
+        if (!editor || !pulseCollection || !position) return;
+        if (pulseTimer) {
+          clearTimeout(pulseTimer);
+          pulseTimer = null;
+        }
+        const word = getWordInfo(position);
+        const range = word
+          ? new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn)
+          : new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column + 1);
+
+        pulseCollection.set([
+          {
+            range,
+            options: {
+              inlineClassName: "cv-cmd-click-pulse"
+            }
+          }
+        ]);
+        pulseTimer = setTimeout(() => {
+          if (pulseCollection) {
+            pulseCollection.clear();
+          }
+        }, 340);
+      }
+
+      function clearCmdHover() {
+        containerEl.classList.remove("cv-cmd-hover");
+        if (hoverCollection) {
+          hoverCollection.clear();
+        }
+        if (lastHoverKey !== null) {
+          lastHoverKey = null;
+          if (currentUri) {
+            postToSwift("cmdHoverChanged", { uri: currentUri, active: false });
+          }
+        }
+      }
+
+      function updateCmdHover(position) {
+        if (!editor || !hoverCollection || !isMetaDown || !currentUri || !position) {
+          clearCmdHover();
+          return;
+        }
+        const word = getWordInfo(position);
+        if (!word) {
+          clearCmdHover();
+          return;
+        }
+        const hoverKey = `${currentUri}#${position.lineNumber}:${word.startColumn}-${word.endColumn}`;
+        containerEl.classList.add("cv-cmd-hover");
+        if (hoverKey === lastHoverKey) return;
+
+        lastHoverKey = hoverKey;
+        hoverCollection.set([
+          {
+            range: new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn),
+            options: {
+              inlineClassName: "cv-cmd-hover-token"
+            }
+          }
+        ]);
+        postToSwift("cmdHoverChanged", {
+          uri: currentUri,
+          active: true,
+          line: position.lineNumber,
+          column: position.column,
+          wordAtPosition: word.word
+        });
+      }
+
+      function applyThemeDefinition(payload) {
+        if (typeof monaco === "undefined" || !payload) return;
+        if (payload.id && Array.isArray(payload.rules) && payload.colors) {
+          monaco.editor.defineTheme(payload.id, {
+            base: payload.base || "vs-dark",
+            inherit: payload.inherit !== false,
+            rules: payload.rules,
+            colors: payload.colors
+          });
+          definedThemes.add(payload.id);
+          monaco.editor.setTheme(payload.id);
+        } else if (payload.theme) {
+          monaco.editor.setTheme(payload.theme);
+        }
+      }
+
+      function openDocument(payload) {
+        if (!editor) return;
+        suppressPositionEvents = true;
+        try {
+          clearHighlight();
+          clearCmdHover();
+          const uriString = payload.uri || "inmemory://model/untitled";
+          currentUri = uriString;
+
+          let parsedUri;
+          try {
+            parsedUri = monaco.Uri.parse(uriString);
+          } catch (_) {
+            parsedUri = monaco.Uri.parse("inmemory://model/" + encodeURIComponent(uriString));
+          }
+
+          let model = monaco.editor.getModel(parsedUri);
+          const language = payload.language || "plaintext";
+          const content = typeof payload.content === "string" ? payload.content : "";
+
+          if (!model) {
+            model = monaco.editor.createModel(content, language, parsedUri);
+          } else {
+            if (model.getValue() !== content) {
+              model.setValue(content);
+            }
+            monaco.editor.setModelLanguage(model, language);
+          }
+
+          if (editor.getModel() !== model) {
+            editor.setModel(model);
+          }
+
+          editor.updateOptions({
+            readOnly: payload.readOnly !== false,
+            domReadOnly: payload.readOnly !== false
+          });
+
+          const line = Math.max(1, payload.line || 1);
+          const column = Math.max(1, payload.column || 1);
+          editor.setPosition({ lineNumber: line, column });
+
+          if (typeof payload.scrollTop === "number" && payload.scrollTop > 0) {
+            editor.setScrollTop(payload.scrollTop);
+          } else if (line > 1) {
+            editor.revealPositionInCenter({ lineNumber: line, column });
+          } else {
+            editor.setScrollTop(0);
+            editor.setScrollLeft(0);
+          }
+
+          if (line > 1) {
+            applyLineHighlight(line, column, null, null);
+          }
+        } finally {
+          suppressPositionEvents = false;
+        }
+      }
+
+      function revealLocation(payload) {
+        if (!editor) return;
+        const line = Math.max(1, payload.line || 1);
+        const column = Math.max(1, payload.column || 1);
+        const pos = { lineNumber: line, column };
+
+        editor.setPosition(pos);
+        editor.revealPositionInCenterIfOutsideViewport(pos);
+
+        if (payload.endLine && payload.endColumn) {
+          editor.setSelection(new monaco.Range(line, column, payload.endLine, payload.endColumn));
+        }
+
+        if (payload.highlight !== false) {
+          applyLineHighlight(line, column, payload.endLine, payload.endColumn);
+        }
+        editor.focus();
+      }
+
+      function clearDocument() {
+        if (!editor) return;
+        clearHighlight();
+        clearCmdHover();
+        currentUri = "";
+        editor.setModel(null);
+      }
+
+      window.codeeeeBridge = {
+        dispatch: function (message) {
+          if (!message || !message.command) return;
+          const payload = message.payload || {};
+          switch (message.command) {
+            case "openDocument":
+              openDocument(payload);
+              break;
+            case "revealLocation":
+              revealLocation(payload);
+              break;
+            case "triggerFind":
+              if (editor) {
+                editor.focus();
+                const action = editor.getAction("actions.find");
+                if (action) action.run();
+              }
+              break;
+            case "findNext":
+              if (editor) {
+                const action = editor.getAction("editor.action.nextMatchFindAction");
+                if (action) action.run();
+              }
+              break;
+            case "findPrevious":
+              if (editor) {
+                const action = editor.getAction("editor.action.previousMatchFindAction");
+                if (action) action.run();
+              }
+              break;
+            case "setTheme":
+              applyThemeDefinition(payload);
+              break;
+            case "pulseClick":
+              if (editor && payload.line && payload.column) {
+                pulseTokenAt({ lineNumber: payload.line, column: payload.column });
+              }
+              break;
+            case "clearDocument":
+              clearDocument();
+              break;
+            case "focus":
+              if (editor) editor.focus();
+              break;
+          }
+        }
+      };
+
+      window.addEventListener("keydown", function (e) {
+        const nextMeta = !!(e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey);
+        if (nextMeta !== isMetaDown) {
+          isMetaDown = nextMeta;
+          if (isMetaDown && lastPointerPosition) {
+            updateCmdHover(lastPointerPosition);
+          } else if (!isMetaDown) {
+            clearCmdHover();
+          }
+        }
+      });
+
+      window.addEventListener("keyup", function (e) {
+        if (!e.metaKey || e.key === "Meta") {
+          isMetaDown = false;
+          clearCmdHover();
+        }
+      });
+
+      window.addEventListener("blur", function () {
+        isMetaDown = false;
+        lastPointerPosition = null;
+        clearCmdHover();
+      });
+
+      function enhanceJavaMonarch(javaMod) {
+        try {
+          if (!javaMod || !javaMod.language || !javaMod.language.tokenizer || !Array.isArray(javaMod.language.tokenizer.root)) {
+            return;
+          }
+          const lang = javaMod.language;
+          if (Array.isArray(lang.keywords) && !lang.keywords.includes("null")) {
+            lang.keywords.push("null");
+          }
+          if (!lang.__cvEnhanced) {
+            lang.__cvEnhanced = true;
+            const root = lang.tokenizer.root;
+            const identIdx = root.findIndex((rule) =>
+              Array.isArray(rule) && rule[0] instanceof RegExp && rule[0].source === "[a-zA-Z_$][\\w$]*"
+            );
+            const enhancedRules = [
+              [/[A-Z][A-Z0-9]*_[A-Z0-9_]+/, "constant"],
+              [/[a-z_$][\w$]*(?=\s*\()/, {
+                cases: {
+                  "@keywords": { token: "keyword.$0" },
+                  "@default": "function"
+                }
+              }],
+              [/[A-Z][\w$]*/, {
+                cases: {
+                  "@keywords": { token: "keyword.$0" },
+                  "@default": "type"
+                }
+              }]
+            ];
+            if (identIdx >= 0) {
+              root.splice(identIdx, 0, ...enhancedRules);
+            } else {
+              root.unshift(...enhancedRules);
+            }
+          }
+          monaco.languages.setMonarchTokensProvider("java", lang);
+        } catch (err) {
+          console.warn("Java Monarch enhancement skipped:", err);
+        }
+      }
+
+      function disableBuiltInSemanticProviders() {
+        try {
+          const tsLang = monaco.languages && monaco.languages.typescript;
+          if (!tsLang) return;
+          const disabledModeConfig = {
+            completionItems: false,
+            hovers: false,
+            documentSymbols: false,
+            definitions: false,
+            references: false,
+            documentHighlights: false,
+            rename: false,
+            diagnostics: false,
+            documentRangeFormattingEdits: false,
+            signatureHelp: false,
+            onTypeFormattingEdits: false,
+            codeActions: false,
+            inlayHints: false
+          };
+          const disabledDiagnostics = {
+            noSemanticValidation: true,
+            noSyntaxValidation: true,
+            noSuggestionDiagnostics: true
+          };
+          if (tsLang.typescriptDefaults) {
+            tsLang.typescriptDefaults.setDiagnosticsOptions(disabledDiagnostics);
+            tsLang.typescriptDefaults.setModeConfiguration(disabledModeConfig);
+            tsLang.typescriptDefaults.setEagerModelSync(false);
+          }
+          if (tsLang.javascriptDefaults) {
+            tsLang.javascriptDefaults.setDiagnosticsOptions(disabledDiagnostics);
+            tsLang.javascriptDefaults.setModeConfiguration(disabledModeConfig);
+            tsLang.javascriptDefaults.setEagerModelSync(false);
+          }
+        } catch (err) {
+          console.warn("Disabling built-in TS/JS providers skipped:", err);
+        }
+      }
+
+      require(["vs/editor/editor.main", "vs/java-CI4ZMsH9"], function (_, javaMod) {
+        enhanceJavaMonarch(javaMod);
+        disableBuiltInSemanticProviders();
+        const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+        editor = monaco.editor.create(containerEl, {
+          value: "",
+          language: "java",
+          theme: prefersDark ? "vs-dark" : "vs",
+          readOnly: true,
+          domReadOnly: true,
+          automaticLayout: true,
+          lineNumbers: "on",
+          glyphMargin: true,
+          folding: true,
+          renderLineHighlight: "all",
+          scrollBeyondLastLine: false,
+          minimap: { enabled: true },
+          fontSize: 13,
+          lineHeight: 20,
+          tabSize: 4,
+          fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Monaco, Consolas, monospace",
+          links: false,
+          hover: { enabled: false },
+          occurrencesHighlight: "off",
+          quickSuggestions: false,
+          parameterHints: { enabled: false },
+          definitionLinkOpensInPeek: false,
+          gotoLocation: {
+            multiple: "goto",
+            multipleDefinitions: "goto",
+            multipleTypeDefinitions: "goto",
+            multipleDeclarations: "goto",
+            multipleImplementations: "goto",
+            multipleReferences: "goto"
+          },
+          find: {
+            addExtraSpaceOnTop: false,
+            autoFindInSelection: "never",
+            seedSearchStringFromSelection: "always"
+          }
+        });
+
+        highlightCollection = editor.createDecorationsCollection([]);
+        hoverCollection = editor.createDecorationsCollection([]);
+        pulseCollection = editor.createDecorationsCollection([]);
+
+        editor.onDidChangeCursorPosition(function (e) {
+          if (suppressPositionEvents || !currentUri) return;
+          const coords = getAnchorCoordinates(e.position);
+          postToSwift("cursorChanged", {
+            uri: currentUri,
+            line: e.position.lineNumber,
+            column: e.position.column,
+            pixelX: coords.pixelX,
+            pixelY: coords.pixelY,
+            lineHeight: coords.lineHeight
+          });
+        });
+
+        editor.onMouseMove(function (e) {
+          const nextMeta = !!(e.event.metaKey && !e.event.altKey && !e.event.ctrlKey && !e.event.shiftKey);
+          isMetaDown = nextMeta;
+          if (e.target && e.target.position) {
+            lastPointerPosition = e.target.position;
+          } else {
+            lastPointerPosition = null;
+          }
+          if (isMetaDown && lastPointerPosition) {
+            updateCmdHover(lastPointerPosition);
+          } else {
+            clearCmdHover();
+          }
+        });
+
+        editor.onMouseLeave(function () {
+          lastPointerPosition = null;
+          clearCmdHover();
+        });
+
+        let mouseDownPoint = null;
+        let mouseDownMeta = false;
+        let mouseDownAlt = false;
+        editor.onMouseDown(function (e) {
+          mouseDownPoint = {
+            x: e.event.posx,
+            y: e.event.posy
+          };
+          mouseDownMeta = !!e.event.metaKey;
+          mouseDownAlt = !!e.event.altKey;
+          if (mouseDownMeta || mouseDownAlt) {
+            e.event.preventDefault();
+            e.event.stopPropagation();
+            if (e.event.browserEvent) {
+              e.event.browserEvent.preventDefault();
+              e.event.browserEvent.stopPropagation();
+            }
+          }
+        });
+
+        editor.onKeyDown(function (e) {
+          if (e.keyCode === monaco.KeyCode.F12) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        });
+
+        editor.onMouseUp(function (e) {
+          if (!currentUri || !e.target || !e.target.position) return;
+          if (mouseDownPoint) {
+            const dx = Math.abs(e.event.posx - mouseDownPoint.x);
+            const dy = Math.abs(e.event.posy - mouseDownPoint.y);
+            if (dx > 5 || dy > 5) {
+              return; // Ignore text drag-selections
+            }
+          }
+          const pos = e.target.position;
+          const effectiveMeta = !!(e.event.metaKey || mouseDownMeta);
+          const effectiveAlt = !!(e.event.altKey || mouseDownAlt);
+          const coords = getAnchorCoordinates(pos);
+
+          if (effectiveMeta || effectiveAlt) {
+            e.event.preventDefault();
+            e.event.stopPropagation();
+            if (e.event.browserEvent) {
+              e.event.browserEvent.preventDefault();
+              e.event.browserEvent.stopPropagation();
+            }
+            pulseTokenAt(pos);
+          }
+
+          postToSwift("clicked", {
+            uri: currentUri,
+            line: pos.lineNumber,
+            column: pos.column,
+            pixelX: coords.pixelX,
+            pixelY: coords.pixelY,
+            lineHeight: coords.lineHeight,
+            metaKey: effectiveMeta,
+            altKey: effectiveAlt,
+            shiftKey: !!e.event.shiftKey,
+            ctrlKey: !!e.event.ctrlKey,
+            wordAtPosition: getWordAt(pos)
+          });
+        });
+
+        editor.onDidScrollChange(function () {
+          if (suppressPositionEvents || !currentUri) return;
+          if (scrollRafId !== null) return;
+          scrollRafId = requestAnimationFrame(function () {
+            scrollRafId = null;
+            if (!editor || !currentUri) return;
+            postToSwift("scrollChanged", {
+              uri: currentUri,
+              scrollTop: editor.getScrollTop(),
+              scrollLeft: editor.getScrollLeft()
+            });
+          });
+        });
+
+        postToSwift("ready", {});
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installs a standalone macOS arm64 ripgrep (rg) binary into ~/Library/Caches/CodeViewer/bin/rg
+# Installs a standalone macOS arm64 ripgrep (rg) binary into ~/Library/Caches/Codeeee/bin/rg
 # (or .local-runtime/bin/rg with --local) using @vscode/ripgrep. Never commits binaries to git.
 
-TARGET_BIN="$HOME/Library/Caches/CodeViewer/bin/rg"
+TARGET_BIN="$HOME/Library/Caches/Codeeee/bin/rg"
 
 for arg in "$@"; do
   case "$arg" in

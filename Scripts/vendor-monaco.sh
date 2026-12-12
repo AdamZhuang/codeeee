@@ -6,7 +6,7 @@ set -euo pipefail
 
 VERSION="${1:-0.58.0}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET_DIR="$ROOT_DIR/Sources/CodeViewerApp/Resources/Monaco/vs"
+TARGET_DIR="$ROOT_DIR/Sources/CodeeeeApp/Resources/Monaco/vs"
 TMP_DIR="$(mktemp -d)"
 
 cleanup() {

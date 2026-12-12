@@ -2,37 +2,37 @@
 import PackageDescription
 
 let package = Package(
-    name: "CodeViewer",
+    name: "Codeeee",
     platforms: [
         .macOS(.v14)
     ],
     products: [
         .library(
-            name: "CodeViewerCore",
-            targets: ["CodeViewerCore"]
+            name: "CodeeeeCore",
+            targets: ["CodeeeeCore"]
         ),
         .executable(
-            name: "CodeViewerApp",
-            targets: ["CodeViewerApp"]
+            name: "CodeeeeApp",
+            targets: ["CodeeeeApp"]
         )
     ],
     targets: [
         .target(
-            name: "CodeViewerCore",
-            path: "Sources/CodeViewerCore"
+            name: "CodeeeeCore",
+            path: "Sources/CodeeeeCore"
         ),
         .executableTarget(
-            name: "CodeViewerApp",
-            dependencies: ["CodeViewerCore"],
-            path: "Sources/CodeViewerApp",
+            name: "CodeeeeApp",
+            dependencies: ["CodeeeeCore"],
+            path: "Sources/CodeeeeApp",
             resources: [
                 .copy("Resources/Monaco")
             ]
         ),
         .testTarget(
-            name: "CodeViewerCoreTests",
-            dependencies: ["CodeViewerCore"],
-            path: "Tests/CodeViewerCoreTests"
+            name: "CodeeeeCoreTests",
+            dependencies: ["CodeeeeCore"],
+            path: "Tests/CodeeeeCoreTests"
         )
     ]
 )

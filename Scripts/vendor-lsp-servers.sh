@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # Installs typescript-language-server + typescript and pyright into the local
-# CodeViewer cache (~/Library/Caches/CodeViewer/lsp-runtimes by default, or
+# Codeeee cache (~/Library/Caches/Codeeee/lsp-runtimes by default, or
 # .local-runtime/lsp-runtimes with --local). Never committed to git.
 
-TARGET_DIR="$HOME/Library/Caches/CodeViewer/lsp-runtimes"
+TARGET_DIR="$HOME/Library/Caches/Codeeee/lsp-runtimes"
 
 for arg in "$@"; do
   case "$arg" in
@@ -70,7 +70,7 @@ mkdir -p "$TARGET_DIR"
 if [[ ! -f "$TARGET_DIR/package.json" ]]; then
   cat > "$TARGET_DIR/package.json" << 'JSON'
 {
-  "name": "codeviewer-lsp-runtimes",
+  "name": "codeeee-lsp-runtimes",
   "private": true
 }
 JSON
